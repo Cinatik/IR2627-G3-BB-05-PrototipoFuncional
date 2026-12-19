@@ -7,12 +7,24 @@
  */
 import { COOPERATIVA } from '../config.js';
 import { obtenerAlmacen } from '../datos/persistencia.js';
+import { ErrorNegocio } from '../errores.js';
+import * as trazabilidad from '../servicios/consultaTrazabilidad.js';
+import * as incidencias from '../servicios/gestionIncidencias.js';
+import * as usuarios from '../servicios/usuarios.js';
 import {
     exponerManejadores,
     iniciarSincronizacion,
     restablecerDatosDemostracion,
     vincularDatosCompartidos,
 } from './comun.js';
+import {
+    activarResaltadoCamposObligatorios,
+    descargarInforme,
+    marcarCamposInvalidos,
+    mensajeDeError,
+    mostrarDialogo,
+    renderizarInforme,
+} from './componentes.js';
 
 const almacen = obtenerAlmacen();
 
@@ -41,118 +53,15 @@ const appState = vincularDatosCompartidos({
     faseEditando: null
 }, almacen);
 
-const ETIQUETAS = {
-    hojiblanca: 'Hojiblanca', picual: 'Picual', arbequina: 'Arbequina', manzanilla: 'Manzanilla',
-    lechin: 'Lechín', arbosana: 'Arbosana', picuda: 'Picuda', picoLimon: 'Pico Limón',
-    vuelo: 'Vuelo', suelo: 'Suelo', afectadaEnfermedades: 'Afectada por enfermedades',
-    ecologico: 'Ecológico', aceitunaProduccionIntegrada: 'Producción Integrada',
-    verdePremium: 'Verde Premium', maduro: 'Maduro',
-    molienda: 'Molienda', batido: 'Batido', centrifugadoHorizontal: 'Centrifugado horizontal',
-    centrifugadoVertical: 'Centrifugado vertical', decantacion: 'Decantación',
-    masa: 'Masa', liquidoAceiteAgua: 'Líquido aceite-agua', alperujo: 'Alperujo'
-};
-
-
-const FASES_PROCESO = [
-    { id: 'molienda',        tipo: 'molienda',               producto: 'masa',              rama: 'principal', requiere: null },
-    { id: 'batido',          tipo: 'batido',                 producto: 'masa',              rama: 'principal', requiere: 'molienda' },
-    { id: 'centHorMasa',     tipo: 'centrifugadoHorizontal', producto: 'masa',              rama: 'principal', requiere: 'batido' },
-    { id: 'centVertical',    tipo: 'centrifugadoVertical',   producto: 'liquidoAceiteAgua', rama: 'aceite',    requiere: 'centHorMasa' },
-    { id: 'decantacion',     tipo: 'decantacion',            producto: 'liquidoAceiteAgua', rama: 'aceite',    requiere: 'centVertical' },
-    { id: 'batidoAlperujo',  tipo: 'batido',                 producto: 'alperujo',          rama: 'alperujo',  requiere: 'centHorMasa' },
-    { id: 'centHorAlperujo', tipo: 'centrifugadoHorizontal', producto: 'alperujo',          rama: 'alperujo',  requiere: 'batidoAlperujo' }
-];
-
-const FASES_CON_PARAMETROS = ['batido', 'centHorMasa', 'centVertical', 'centHorAlperujo'];
-const CENTRIFUGADOS_HORIZONTALES = ['centHorMasa', 'centHorAlperujo'];
-
 function ahora() {
     const d = new Date();
     const p = n => String(n).padStart(2, '0');
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-function siguienteTurno(linea) {
-    const turnos = appState.procesos.filter(p => p.linea === linea).map(p => p.turno);
-    return turnos.length ? Math.max(...turnos) + 1 : 1;
-}
-
 function nombreLinea(codigo) {
     const linea = appState.lineas.find(l => l.codigo === codigo);
     return linea ? linea.nombre : codigo;
-}
-
-function getProceso(codigo) {
-    return appState.procesos.find(p => p.codigo === codigo);
-}
-
-function getFase(p, id) {
-    return p.fases.find(f => f.id === id);
-}
-
-function definicionFase(id) {
-    return FASES_PROCESO.find(f => f.id === id);
-}
-
-function nombreFase(fase) {
-    return `${ETIQUETAS[fase.tipo]} (${ETIQUETAS[fase.producto]})`;
-}
-
-
-// Otro proceso de la misma línea que tiene esta fase en marcha
-function procesoQueOcupaFase(p, faseId) {
-    return appState.procesos.find(otro => {
-        if (otro === p || otro.linea !== p.linea || otro.fechaFin) return false;
-        const f = getFase(otro, faseId);
-        return f.fechaInicio && !f.fechaFin;
-    });
-}
-
-function crearProceso(linea) {
-    const proceso = {
-        codigo: `PROC-${String(appState.contadorProceso).padStart(3, '0')}`,
-        linea,
-        turno: siguienteTurno(linea),
-        fechaInicio: null,
-        fechaFin: null,
-        vaciados: [],
-        fases: FASES_PROCESO.map(f => ({ id: f.id, tipo: f.tipo, producto: f.producto, fechaInicio: null, fechaFin: null, parametros: [] })),
-        alperujoOmitido: false,
-        lotesAceite: [],
-        lotesAlperujo: []
-    };
-    appState.contadorProceso++;
-    appState.procesos.unshift(proceso);
-    return proceso;
-}
-
-function estadoProceso(p) {
-    if (p.fechaFin) return 'Finalizado';
-    if (!p.fechaInicio) return 'Sin empezar';
-    return 'En curso';
-}
-
-function claseEstadoProceso(estado) {
-    if (estado === 'Finalizado') return 'bg-emerald-100 text-emerald-800';
-    if (estado === 'En curso') return 'bg-amber-100 text-amber-800';
-    return 'bg-neutral-200 text-neutral-700';
-}
-
-function estadoFase(p, fase) {
-    const def = definicionFase(fase.id);
-    if (def.rama === 'alperujo' && p.alperujoOmitido) return 'omitida';
-    if (fase.fechaFin) return 'finalizada';
-    if (fase.fechaInicio) return 'enCurso';
-    if (p.fechaFin) return 'bloqueada';
-    if (def.requiere && !getFase(p, def.requiere).fechaFin) return 'bloqueada';
-    if (procesoQueOcupaFase(p, fase.id)) return 'ocupada';
-    return 'disponible';
-}
-
-
-function ultimoParametro(fase, tipo) {
-    const lista = fase.parametros.filter(par => par.tipo === tipo);
-    return lista[lista.length - 1];
 }
 
 // Pasa '2026-11-13 08:40' a '13/11/2026 08:40'
@@ -163,40 +72,12 @@ function formatoFecha(fecha) {
     return `${d}/${mes}/${anyo} ${hora}`;
 }
 
-function textoHorario(inicio, fin) {
-    if (!inicio) return '';
-    if (!fin) return `Empezó el ${formatoFecha(inicio)}`;
-    const mismoDia = inicio.split(' ')[0] === fin.split(' ')[0];
-    return `${formatoFecha(inicio)} → ${mismoDia ? fin.split(' ')[1] : formatoFecha(fin)}`;
-}
-
-
-function resumenParametros(fase) {
-    if (fase.id === 'batido') {
-        const talco = ultimoParametro(fase, 'Talco');
-        const temp = ultimoParametro(fase, 'Temperatura');
-        const textoTalco = talco ? (talco.anyadeDosis ? `${talco.cantidad} kg` : 'no') : '—';
-        const textoTemp = temp ? `${temp.temperaturaMasa} ºC` : '—';
-        return `Talco: ${textoTalco} · Temperatura de la masa: ${textoTemp}`;
-    }
-    if (fase.id === 'centVertical') {
-        const cent = ultimoParametro(fase, 'Centrifugado');
-        const agua = ultimoParametro(fase, 'Agua');
-        return `Velocidad: ${cent ? `${cent.velocidad} rpm` : '—'} · Agua: ${agua ? `${agua.cantidad} L a ${agua.temperatura} ºC` : '—'}`;
-    }
-			if (CENTRIFUGADOS_HORIZONTALES.includes(fase.id)) {
-        const cent = ultimoParametro(fase, 'Centrifugado');
-        return `Velocidad: ${cent ? `${cent.velocidad} rpm` : '—'}`;
-    }
-    return '';
-}
-
-
 window.addEventListener('DOMContentLoaded', () => {
     // Los procesos y alertas de ejemplo ya vienen en los datos de demostración (src/datos/semilla.js)
     renderTodo();
     openDepositDetail(0);
     initSignatureCanvas();
+    activarResaltadoCamposObligatorios(document);
     navigateDesktop('resumen');
     openLoginModal();
 });
@@ -542,28 +423,7 @@ function abrirTrazabilidad(idx) {
     navigateDesktop('trazabilidad');
 }
 
-// Todo lo que ha acabado en un depósito: procesos, recepciones, agricultores, incidencias...
-function datosTrazabilidad(dep) {
-    // El propio depósito y los depósitos de los que ha recibido aceite por trasvase
-    const codigos = [];
-    const pendientes = [dep.codigo];
-    while (pendientes.length) {
-        const codigo = pendientes.shift();
-        if (codigos.includes(codigo)) continue;
-        codigos.push(codigo);
-        const d = appState.depositos.find(x => x.codigo === codigo);
-        (d && d.trasvasesRecibidos ? d.trasvasesRecibidos : []).forEach(t => pendientes.push(t.desde));
-    }
-
-    const procesos = appState.procesos.filter(p => p.lotesAceite.some(l => codigos.includes(l.deposito)));
-    const lotesTolva = procesos.flatMap(p => p.vaciados.map(v => `${v.tolva}|${v.lote}`));
-    const recepciones = appState.recepciones.filter(r => r.asignaciones.some(a => lotesTolva.includes(`${a.tolva}|${a.lote}`)));
-    const incidencias = appState.incidencias.filter(i => procesos.some(p => p.codigo === i.proceso));
-    const lotesSinTraza = dep.lotes.filter(l => !/LA-\d{4}-\d+/.test(l));
-
-    return { codigos, procesos, recepciones, incidencias, lotesSinTraza };
-}
-
+// CU-003: el informe lo reúne el servicio de trazabilidad (OPSIS-022) a partir del código del depósito
 function renderTrazabilidad() {
     const container = document.getElementById('trazabilidadContainer');
     if (!container) return;
@@ -572,106 +432,40 @@ function renderTrazabilidad() {
         container.innerHTML = '<p class="text-[12px] text-[#49454F] text-center">Elija un depósito en «Depósitos» y pulse «Informe de trazabilidad».</p>';
         return;
     }
-
-    const t = datosTrazabilidad(dep);
-    const seccion = (titulo, contenido) => `
-        <div class="bg-white border border-neutral-200 rounded-2xl p-5 space-y-2.5">
-            <h2 class="text-[14px] font-bold text-black">${titulo}</h2>
-            ${contenido}
-        </div>`;
-    const vacio = texto => `<p class="text-[12px] text-[#49454F]">${texto}</p>`;
-    const item = (titulo, lineas) => `
-        <div class="m3-filled-box px-3 py-2 space-y-0.5">
-            <p class="text-[12.5px] font-bold text-[#1F1E22]">${titulo}</p>
-            ${lineas.filter(Boolean).map(l => `<p class="text-[11.5px] text-[#49454F] leading-snug">${l}</p>`).join('')}
-        </div>`;
-
-    // 1. Agricultores que han aportado la aceituna
-    const porAgricultor = {};
-    t.recepciones.forEach(r => {
-        const a = porAgricultor[r.agricultor] || (porAgricultor[r.agricultor] = { kg: 0, parcelas: new Set(), vales: [] });
-        a.kg += r.kgAceituna;
-        a.parcelas.add(`Pol. ${r.poligono} · Parc. ${r.numeroParcela} (${r.municipio})`);
-        a.vales.push(r.numVale);
-    });
-    const agricultores = Object.keys(porAgricultor).length
-        ? Object.entries(porAgricultor).map(([nombre, a]) => item(nombre, [
-            `${a.kg.toLocaleString('es-ES')} kg de aceituna · Vales: ${a.vales.join(', ')}`,
-            [...a.parcelas].join(' · ')
-        ])).join('')
-        : vacio('No hay recepciones registradas en el sistema para el aceite de este depósito.');
-
-    // 2. Recepciones
-    const recepciones = t.recepciones.length
-        ? t.recepciones.map(r => item(`${r.numVale} · ${formatoFecha(r.fechaInicio)}`, [
-            r.agricultor,
-            `${ETIQUETAS[r.variedad]} · ${ETIQUETAS[r.calidad]}${r.tipoProduccion ? ` · ${ETIQUETAS[r.tipoProduccion]}` : ''} · ${ETIQUETAS[r.madurez]}`,
-            `${r.kgAceituna.toLocaleString('es-ES')} kg · Transportista: ${r.transportista} (${r.dni})`,
-            `Descargada en: ${r.asignaciones.map(a => `${a.tolva} (lote ${a.lote}, ${a.kg.toLocaleString('es-ES')} kg)`).join(', ')}`,
-            r.analisis ? `Análisis: ${r.analisis.rendimiento != null ? `rendimiento ${r.analisis.rendimiento}%` : 'rendimiento pendiente'} · ${r.analisis.acidez != null ? `acidez ${r.analisis.acidez}º` : 'acidez pendiente'}` : 'Sin análisis de laboratorio'
-        ])).join('')
-        : vacio('Sin recepciones asociadas.');
-
-    // 3. Molturación
-    const procesos = t.procesos.length
-        ? t.procesos.map(p => item(`${p.codigo} · ${nombreLinea(p.linea)} · Turno ${p.turno}`, [
-            `Inicio: ${formatoFecha(p.fechaInicio) || '—'} · Fin: ${formatoFecha(p.fechaFin) || 'en curso'}`,
-            `Tolvas: ${p.vaciados.map(v => `${v.tolva} (Lote ${v.lote}, ${v.kg.toLocaleString('es-ES')} kg)`).join(', ')}`,
-            ...p.fases.map(f => {
-                if (estadoFase(p, f) === 'omitida') return `${nombreFase(f)}: no se hace`;
-                if (!f.fechaInicio) return null;
-                const params = FASES_CON_PARAMETROS.includes(f.id) ? ` · ${resumenParametros(f)}` : '';
-                return `${nombreFase(f)}: ${textoHorario(f.fechaInicio, f.fechaFin)}${params}`;
-            }),
-            `Aceite: ${p.lotesAceite.map(l => `${l.codigo} (${l.litros.toLocaleString('es-ES')} L → ${l.deposito})`).join(', ') || '—'}`,
-            p.lotesAlperujo.length ? `Alperujo: ${p.lotesAlperujo.map(l => `${l.codigo} (${l.kg.toLocaleString('es-ES')} kg → ${l.deposito})`).join(', ')}` : null
-        ])).join('')
-        : vacio('Ningún proceso de molturación registrado ha almacenado aceite en este depósito.');
-
-    // 4. Incidencias de esos procesos
-    const incidencias = t.incidencias.length
-        ? t.incidencias.map(i => item(`${i.id} · ${i.tipo}`, [
-            `${formatoFecha(i.fechaHoraIncidencia)} · Zona: ${i.zona} · ${i.origen} · ${i.fechaHoraResolucion ? 'Resuelta' : 'Abierta'}`,
-            `Proceso: ${i.proceso}`,
-            i.descripcion
-        ])).join('')
-        : vacio('Sin incidencias registradas en los procesos de este depósito.');
-
-    // 5. Trasvases recibidos
-    const trasvases = (dep.trasvasesRecibidos || []).length
-        ? dep.trasvasesRecibidos.map(tr => item(`Desde ${tr.desde}${tr.lote ? ` · Lote ${tr.lote}` : ''}`, [`${tr.litros.toLocaleString('es-ES')} L · ${formatoFecha(tr.fecha)}`, tr.comentario ? `Mezcla: ${tr.comentario}` : null])).join('')
-        : vacio('No ha recibido aceite de otros depósitos.');
-
-    container.innerHTML = `
-        <div class="bg-white border border-neutral-200 rounded-2xl p-5 space-y-1 xl:col-span-2">
-            <div class="flex items-center justify-between gap-2">
-                <h2 class="text-[15px] font-bold text-black">${dep.nombre} (${dep.codigo})</h2>
-                <span class="font-mono text-[10px] font-bold px-2 py-0.5 bg-[#E7E3EA] rounded">${dep.codigoQR}</span>
-            </div>
-            <p class="text-[12px] text-[#1F1E22]">${dep.zona} · ${dep.tipo} · Acidez ${dep.acidez} · ${dep.ecologico ? 'Ecológico' : 'API'}${dep.esMezcla ? ` · Mezcla: ${dep.comentariosMezcla}` : ''}</p>
-            <p class="text-[12px] text-[#1F1E22]">${dep.ocupacion.toLocaleString('es-ES')} / ${dep.capacidad.toLocaleString('es-ES')} L</p>
-            <p class="text-[11px] text-[#49454F]">Informe generado el ${formatoFecha(ahora())}</p>
-        </div>
-        ${seccion('1. Agricultores', agricultores)}
-        ${seccion('2. Recepciones de aceituna', recepciones)}
-        ${seccion('3. Molturación', procesos)}
-        ${seccion('4. Incidencias', incidencias)}
-        ${seccion('5. Trasvases recibidos', trasvases)}
-        ${t.lotesSinTraza.length ? seccion('Lotes anteriores al sistema', `${vacio('Estos lotes se registraron antes de usar la aplicación y no tienen trazabilidad detallada:')}<ul class="text-[12px] text-[#1F1E22] space-y-0.5">${t.lotesSinTraza.map(l => `<li>• ${l}</li>`).join('')}</ul>`) : ''}
-    `;
+    try {
+        const informe = trazabilidad.construirInforme(trazabilidad.obtenerTrazabilidad(dep.codigo));
+        container.innerHTML = renderizarInforme(informe, {
+            claseCabecera: 'bg-white border border-neutral-200 rounded-2xl p-5 space-y-1 xl:col-span-2',
+            claseSeccion: 'bg-white border border-neutral-200 rounded-2xl p-5 space-y-2.5',
+            fechaGeneracion: ahora()
+        });
+    } catch (error) {
+        container.innerHTML = `<p class="text-[12px] font-semibold text-red-700">${mensajeDeError(error)}</p>`;
+    }
 }
 
-function exportarTrazabilidad() {
+// OPSIS-023: genera el informe (con código QR si se pide) y lo descarga como archivo
+async function exportarTrazabilidad() {
     const dep = appState.depositos[appState.trazabilidadDeposito];
     if (!dep) {
         showToast('Elija primero un depósito');
         return;
     }
-    // InformeTrazabilidad: quién lo exporta, cuándo y de qué depósito
-    appState.informesTrazabilidad.unshift({ fechaExportacion: ahora(), usuario: appState.profile.fullName, deposito: dep.codigo });
-    recordOperation(`Informe de trazabilidad de ${dep.codigo} exportado`);
+    const respuesta = await mostrarDialogo({
+        titulo: `Exportar el informe de ${dep.codigo}`,
+        parrafos: ['Se descargará el informe de trazabilidad como documento HTML, listo para imprimir o guardar en PDF.'],
+        casilla: { texto: 'Incluir código QR', marcada: false },
+        botones: [{ valor: 'exportar', texto: 'Descargar informe', principal: true }]
+    });
+    if (!respuesta) return;
+    try {
+        const resultado = trazabilidad.generarInforme(dep.codigo, { incluirQR: respuesta.casilla, nombreUsuario: usuarioActual() });
+        descargarInforme(resultado);
+        recordOperation(`Informe de trazabilidad de ${dep.codigo} exportado${resultado.qr ? ' con código QR' : ''}`);
+    } catch (error) {
+        showToast(mensajeDeError(error));
+    }
 }
-
 
 /* Trasvases entre depósitos */
 function renderSelectsDepositos() {
@@ -1087,14 +881,6 @@ function confirmarSalida(code) {
 }
 
 /* Gestión de usuarios */
-function setUserActivo(userName, valor) {
-    const user = appState.staffUsers.find(u => u.nombreUsuario === userName);
-    if (user) {
-        user.activo = valor;
-        renderStaffUsers();
-    }
-}
-
 function renderStaffUsers() {
     document.getElementById('usuariosListContainer').innerHTML = appState.staffUsers.map((u, idx) => {
         const estadoBadge = u.activo
@@ -1192,9 +978,13 @@ function saveStaffUser(e) {
 }
 
 /* Alertas e incidencias */
-// Alertas del usuario que tiene la sesión iniciada
+// Usuario con la sesión de oficina abierta (null si no hay sesión)
+function usuarioActual() {
+    return appState.profile ? appState.profile.userName : null;
+}
+
 function misAlertas() {
-    return appState.profile ? appState.alertas.filter(a => a.destinatario === appState.profile.userName) : [];
+    return appState.profile ? incidencias.alertasDeUsuario(appState.profile.userName) : [];
 }
 
 function renderAlertas() {
@@ -1224,9 +1014,9 @@ function renderAlertas() {
 			document.getElementById('tabCountAlertas').textContent = alertas.length;
 }
 		
-		        // Solo se borra la alerta del usuario que la elimina (la incidencia se queda)
+// Solo se borra la alerta del usuario que la elimina (la incidencia se queda)
 function eliminarAlerta(id) {
-    appState.alertas = appState.alertas.filter(a => a.id !== id);
+    incidencias.eliminarAlerta(id, usuarioActual());
     renderAlertas();
     renderKpis();
     recordOperation('Alerta eliminada');
@@ -1248,49 +1038,19 @@ function verPestanaAlertas(pestana) {
     mostrarPestanaAlertas(pestana);
 }
 
-// Incidencia 1 -- 1..* Alerta: se crea una alerta para cada usuario
-function crearAlertasIncidencia(inc, gravedad, titulo, detalle, fechaHora) {
-    appState.staffUsers.forEach(u => {
-        appState.alertas.unshift({
-            id: appState.contadorAlerta++,
-            incidencia: inc.id,
-            destinatario: u.nombreUsuario,
-            fechaHora: fechaHora || ahora(),
-            gravedad,
-            title: titulo,
-            detail: detalle
-        });
-    });
-}
-
-function siguienteIdIncidencia() {
-    const max = Math.max(100, ...appState.incidencias.map(i => parseInt(i.id.split('-')[1], 10)));
-    return `INC-${max + 1}`;
-}
-
-// Recurso afectado (como máximo uno) coherente con la zona
+// OPSIS-017: recursos de la planta que se pueden elegir según la zona (como máximo uno)
 function actualizarRecursoIncidencia() {
     const zona = document.getElementById('incZona').value;
     const box = document.getElementById('incRecursoBox');
     const select = document.getElementById('incRecurso');
     const label = document.getElementById('incRecursoLabel');
-    let opciones = [];
-    if (zona === 'Tolva') {
-        label.textContent = 'Tolva afectada';
-        opciones = appState.tolvas.map(t => [`tolva:${t.nombre}`, t.nombre]);
-    } else if (zona === 'Molturación') {
-        label.textContent = 'Línea / proceso afectado';
-        opciones = appState.procesos.filter(p => p.fechaInicio && !p.fechaFin)
-            .map(p => [`proceso:${p.codigo}`, `${p.codigo} · ${nombreLinea(p.linea)} (en curso)`])
-            .concat(appState.lineas.map(l => [`linea:${l.codigo}`, `${l.nombre} (sin proceso concreto)`]));
-    } else if (zona === 'Depósito') {
-        label.textContent = 'Depósito afectado';
-        opciones = appState.depositos.map(d => [`deposito:${d.codigo}`, `${d.codigo} · ${d.zona}`]);
-    }
+    const opciones = incidencias.obtenerDatosFormularioIncidencia().recursosPorZona[zona] ?? [];
+    const etiquetas = { Tolva: 'Tolva afectada', 'Molturación': 'Línea / proceso afectado', 'Depósito': 'Depósito afectado' };
+    if (etiquetas[zona]) label.textContent = etiquetas[zona];
     box.classList.toggle('hidden', opciones.length === 0);
     select.required = opciones.length > 0;
     select.innerHTML = '<option value="" disabled selected>Seleccione…</option>' +
-        opciones.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
+        opciones.map(o => `<option value="${o.valor}">${o.texto}</option>`).join('');
 }
 
 function recursoIncidencia(inc) {
@@ -1302,7 +1062,7 @@ function recursoIncidencia(inc) {
 }
 
 function renderIncidencias() {
-    document.getElementById('incidenciasListContainer').innerHTML = appState.incidencias.map((inc, idx) => {
+    document.getElementById('incidenciasListContainer').innerHTML = appState.incidencias.map(inc => {
         const resuelta = Boolean(inc.fechaHoraResolucion);
         const badge = resuelta ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800';
         const origenBadge = inc.origen === 'Automática' ? 'bg-violet-100 text-violet-800' : 'bg-neutral-200 text-neutral-800';
@@ -1320,58 +1080,91 @@ function renderIncidencias() {
                     <p class="text-xs text-[#49454F] mt-0.5">${inc.descripcion}</p>
                     <p class="text-[11px] text-neutral-500 mt-1">${formatoFecha(inc.fechaHoraIncidencia)}${resuelta ? ` · Resuelta el ${formatoFecha(inc.fechaHoraResolucion)}` : ''} · ${origen}</p>
                 </div>
-                ${resuelta ? '' : `<button onclick="toggleIncidentResolved(${idx})" class="m3-filled-btn px-3.5 shrink-0">MARCAR RESUELTA</button>`}
+                ${resuelta ? '' : `<button onclick="toggleIncidentResolved('${inc.id}')" class="m3-filled-btn px-3.5 shrink-0">MARCAR RESUELTA</button>`}
             </div>
         `;
     }).join('');
 			            document.getElementById('tabCountIncidencias').textContent = appState.incidencias.filter(i => !i.fechaHoraResolucion).length;
 }
 
-function submitIncidencia(e) {
-    e.preventDefault();
-    const tipo = document.getElementById('incTipo').value;
-    const zona = document.getElementById('incZona').value;
-    const gravedad = document.getElementById('incGravedad').value;
-    const desc = document.getElementById('incDesc').value.trim();
-
-    const resuelta = document.getElementById('incResuelta').checked;
-    const recurso = document.getElementById('incRecurso').value;
-    const fecha = ahora();
-    const inc = {
-        id: siguienteIdIncidencia(),
-        tipo,
-        zona,
-        origen: 'Manual',
-        fechaHoraIncidencia: fecha,
-        // RN: la manual se registra ya resuelta, salvo que lleve varios días
-        fechaHoraResolucion: resuelta ? fecha : null,
-        autor: appState.profile.fullName,
-        descripcion: desc
+function leerFormularioIncidencia() {
+    return {
+        tipo: document.getElementById('incTipo').value,
+        zona: document.getElementById('incZona').value,
+        gravedad: document.getElementById('incGravedad').value,
+        recurso: document.getElementById('incRecurso').value,
+        descripcion: document.getElementById('incDesc').value,
+        resuelta: document.getElementById('incResuelta').checked
     };
-    if (recurso) {
-        const [clase, valor] = recurso.split(':');
-        inc[clase] = valor;
-        if (clase === 'proceso') inc.linea = getProceso(valor).linea;
-    }
-    appState.incidencias.unshift(inc);
-    crearAlertasIncidencia(inc, gravedad, `Incidencia: ${tipo} en ${zona}`, desc);
-
-    renderIncidencias();
-    renderAlertas();
-    renderKpis();
-    e.target.reset();
-    actualizarRecursoIncidencia();
-    recordOperation(resuelta ? 'Incidencia registrada (resuelta) y alerta emitida' : 'Incidencia registrada y alerta emitida');
 }
 
-function toggleIncidentResolved(idx) {
-    const inc = appState.incidencias[idx];
-    // Una incidencia resuelta no se vuelve a abrir
-    if (inc.fechaHoraResolucion) return;
-    inc.fechaHoraResolucion = ahora();
-    renderIncidencias();
-    renderKpis();
-    recordOperation(`Incidencia ${inc.id} resuelta`);
+const CAMPOS_FORMULARIO_INCIDENCIA = { tipo: 'incTipo', zona: 'incZona', gravedad: 'incGravedad', recurso: 'incRecurso', descripcion: 'incDesc' };
+
+// REGN-010: si el recurso ya tiene una incidencia abierta, se pregunta qué hacer
+async function preguntarIncidenciaAbierta(abiertas) {
+    const [masReciente] = abiertas;
+    const lista = abiertas.map(i => `${i.id} · ${i.tipo} (${formatoFecha(i.fechaHoraIncidencia)})`).join(', ');
+    const respuesta = await mostrarDialogo({
+        titulo: `${incidencias.textoRecurso(masReciente)} ya tiene una incidencia abierta`,
+        parrafos: [
+            `Incidencia abierta: ${lista}.`,
+            'Un recurso solo puede tener una incidencia abierta a la vez. ¿Quiere añadir estos datos a la incidencia abierta o cerrarla y registrar la nueva?'
+        ],
+        botones: [
+            { valor: 'actualizar', texto: `Actualizar ${masReciente.id}`, principal: true },
+            { valor: 'cerrar', texto: abiertas.length > 1 ? 'Cerrar las abiertas y registrar esta' : `Cerrar ${masReciente.id} y registrar esta` }
+        ]
+    });
+    return respuesta ? respuesta.valor : null;
+}
+
+// CU-002: prepara el resumen (OPSIS-018), avisa si hay una incidencia abierta y registra (OPSIS-019)
+async function submitIncidencia(e) {
+    e.preventDefault();
+    const form = e.target;
+    const datos = leerFormularioIncidencia();
+    try {
+        const { incidenciasAbiertas } = incidencias.prepararResumenIncidencia(datos, usuarioActual());
+        let mensaje;
+        if (incidenciasAbiertas.length) {
+            const decision = await preguntarIncidenciaAbierta(incidenciasAbiertas);
+            if (!decision) return;
+            if (decision === 'actualizar') {
+                const { incidencia } = incidencias.actualizarIncidencia(incidenciasAbiertas[0].id, datos, usuarioActual());
+                mensaje = `Incidencia ${incidencia.id} actualizada y alerta emitida`;
+            } else {
+                const { incidencia, cerradas } = incidencias.registrarIncidencia(datos, null, usuarioActual(), { cerrarAbiertas: true });
+                mensaje = `${cerradas.join(', ')} ${cerradas.length > 1 ? 'cerradas' : 'cerrada'}. Incidencia ${incidencia.id} registrada${incidencia.fechaHoraResolucion ? ' (resuelta)' : ''} y alerta emitida`;
+            }
+        } else {
+            const { incidencia } = incidencias.registrarIncidencia(datos, null, usuarioActual());
+            mensaje = incidencia.fechaHoraResolucion
+                ? `Incidencia ${incidencia.id} registrada (resuelta) y alerta emitida`
+                : `Incidencia ${incidencia.id} registrada y alerta emitida`;
+        }
+        renderIncidencias();
+        renderAlertas();
+        renderKpis();
+        form.reset();
+        actualizarRecursoIncidencia();
+        recordOperation(mensaje);
+    } catch (error) {
+        if (error instanceof ErrorNegocio && error.detalles.campos) {
+            marcarCamposInvalidos(error.detalles.campos.map(c => CAMPOS_FORMULARIO_INCIDENCIA[c]));
+        }
+        showToast(mensajeDeError(error));
+    }
+}
+
+function toggleIncidentResolved(id) {
+    try {
+        const inc = incidencias.cerrarIncidencia(id, usuarioActual());
+        renderIncidencias();
+        renderKpis();
+        recordOperation(`Incidencia ${inc.id} resuelta`);
+    } catch (error) {
+        showToast(mensajeDeError(error));
+    }
 }
 
 /* Mi perfil y sesión (en la oficina se entra con usuario y contraseña) */
@@ -1431,26 +1224,20 @@ function openLoginModal() {
     document.getElementById('loginModal').classList.remove('hidden');
 }
 
+// Acceso de oficina: usuario o correo y contraseña, solo para el gerente
 function handleDesktopLogin(e) {
     e.preventDefault();
-    const texto = document.getElementById('loginUser').value.trim().toLowerCase();
     const error = document.getElementById('loginError');
-    const user = appState.staffUsers.find(u => u.email.toLowerCase() === texto || u.nombreUsuario.toLowerCase() === texto);
-    const contrasenya = document.getElementById('loginPass').value;
-
-    if (!user || user.contrasenya !== contrasenya) {
-        error.textContent = 'Usuario o contraseña incorrectos.';
+    let user;
+    try {
+        user = usuarios.iniciarSesionOficina(document.getElementById('loginUser').value, document.getElementById('loginPass').value);
+    } catch (fallo) {
+        error.textContent = mensajeDeError(fallo);
         error.classList.remove('hidden');
         return;
     }
-    if (user.rol !== 'gerente') {
-        error.textContent = 'El acceso de oficina es solo para el gerente. El resto del personal entra en la tablet con su PIN.';
-        error.classList.remove('hidden');
-        return;
-    }
-
     cargarPerfil(user);
-    setUserActivo(user.nombreUsuario, true);
+    renderStaffUsers();
     renderAlertas();
     renderKpis();
     document.getElementById('loginModal').classList.add('hidden');
@@ -1458,7 +1245,8 @@ function handleDesktopLogin(e) {
 }
 
 function logoutSession() {
-    if (appState.profile) setUserActivo(appState.profile.userName, false);
+    if (appState.profile) usuarios.cerrarSesion(appState.profile.userName);
+    renderStaffUsers();
     appState.profile = null;
     renderAlertas();
     document.getElementById('sidebarUserName').textContent = 'Sin sesión';

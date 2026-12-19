@@ -29,7 +29,7 @@ function llamadasDesdeAtributos(texto) {
 
 /** Funciones declaradas en el nivel superior de un módulo. */
 function funcionesDeclaradas(codigo) {
-  return new Set([...codigo.matchAll(/^function ([A-Za-z_$][\w$]*)\s*\(/gm)].map((m) => m[1]));
+  return new Set([...codigo.matchAll(/^(?:async )?function ([A-Za-z_$][\w$]*)\s*\(/gm)].map((m) => m[1]));
 }
 
 /**
