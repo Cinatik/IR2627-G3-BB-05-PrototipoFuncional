@@ -1,0 +1,15 @@
+{
+  "name": "almazara-prototipo-funcional",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Prototipo funcional del sistema de gestión de planta de una almazara (Ingeniería de Requisitos 2026-2027, equipo IR-G3-BB-05)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "vite": "^8.4.4"
+  }
+}
