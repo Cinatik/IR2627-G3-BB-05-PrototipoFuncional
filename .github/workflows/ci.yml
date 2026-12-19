@@ -1,0 +1,24 @@
+# Comprueba que el prototipo se construye en cualquier rama que no sea main
+# (en main ya lo hace el workflow de despliegue).
+name: Integración continua
+
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  construir:
+    name: Construir
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
