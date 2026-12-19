@@ -139,3 +139,8 @@ export function obtenerAlmacen() {
   almacenDeLaPagina ??= crearAlmacenDatos();
   return almacenDeLaPagina;
 }
+
+/** Sustituye el almacén de la página (lo usan los tests con un almacén en memoria). */
+export function establecerAlmacen(almacen) {
+  almacenDeLaPagina = almacen;
+}
