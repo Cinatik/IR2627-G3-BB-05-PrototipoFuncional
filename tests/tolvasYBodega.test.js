@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { enviarCaracterizacionDeposito, simularDisponibilidadOleoestepa } from '../src/integracion/pasarelaOleoestepa.js';
 import * as produccion from '../src/servicios/registroProduccion.js';
 import { prepararDatosDemostracion } from './ayudas.js';
 
@@ -47,9 +48,29 @@ describe('recepciones de aceituna (MOCK-004)', () => {
   it('solo el personal de patio y el gerente registran recepciones (RQNF-015)', () => {
     expect(() => produccion.registrarRecepcion(recepcionNueva(), 'evargas')).toThrow('no permite registrar recepciones');
   });
+
+  it('da de alta agricultores con el código siguiente y sin repetir nombre', () => {
+    expect(produccion.crearAgricultor('  Rosa Lara Medina ', 'cmendoza')).toEqual({ codigo: 'AGR-042', nombre: 'Rosa Lara Medina', parcelas: [] });
+    expect(() => produccion.crearAgricultor('rosa lara medina', 'cmendoza')).toThrow('ya está registrado');
+    expect(() => produccion.crearAgricultor(' ', 'cmendoza')).toThrow('Introduzca el nombre');
+    expect(() => produccion.crearAgricultor('Pedro Ruiz', 'evargas')).toThrow(expect.objectContaining({ codigo: 'SIN_PERMISO' }));
+  });
+
+  it('numera los vales y anota el final de la descarga una sola vez', () => {
+    expect(produccion.siguienteNumeroVale()).toBe('VAL-2026-089');
+    expect(produccion.finalizarDescarga('VAL-2026-088', 'cmendoza').fechaFin).toBe('2026-12-19 22:41');
+    entorno.avanzar(5);
+    expect(produccion.finalizarDescarga('VAL-2026-088', 'cmendoza').fechaFin).toBe('2026-12-19 22:41');
+  });
 });
 
 describe('CU-006 planificar tolvas (REGN-001)', () => {
+  it('OPSIS-004 da las tolvas y solo las recepciones con kilos sin tolva', () => {
+    const { tolvas, recepciones } = produccion.obtenerTolvasYRecepcionesSinAsignar();
+    expect(tolvas).toHaveLength(6);
+    expect(recepciones.map((r) => r.numVale)).toEqual(['VAL-2026-088']);
+  });
+
   it('rechaza una tolva no homogénea: ecológica con API, llena o con mezcla', () => {
     expect(() => produccion.validarAsignacionTolva('VAL-2026-088', 'Tolva 1')).toThrow('no es compatible');
     expect(() => produccion.validarAsignacionTolva('VAL-2026-088', 'Tolva 2')).toThrow('no es compatible');
@@ -77,6 +98,12 @@ describe('CU-006 planificar tolvas (REGN-001)', () => {
 describe('CU-007 vaciado de tolvas (REGN-002 y REGN-007)', () => {
   const vaciar = (nombre, repartos, extra = {}) => produccion.ejecutarVaciadoYCrearProceso(
     nombre, repartos, { fechaInicio: '2026-12-19T22:00', fechaFin: '2026-12-19T22:20', ...extra }, 'cmendoza');
+
+  it('OPSIS-008 da el estado de las líneas: la Línea 1 está moliendo PROC-043', () => {
+    const lineas = produccion.obtenerLineasMolturacionLibres()
+      .map(({ linea, procesoEnMolienda, procesoPendiente }) => [linea.codigo, procesoEnMolienda?.codigo ?? null, procesoPendiente]);
+    expect(lineas).toEqual([['LIN-1', 'PROC-043', null], ['LIN-2', null, null]]);
+  });
 
   it('ordena las tolvas por el tiempo que lleva esperando la aceituna', () => {
     expect(produccion.obtenerTolvasConAceitunaPlanificada().map((x) => x.tolva.nombre)).toEqual(['Tolva 4', 'Tolva 2', 'Tolva 1', 'Tolva 3']);
@@ -109,6 +136,12 @@ describe('CU-007 vaciado de tolvas (REGN-002 y REGN-007)', () => {
 });
 
 describe('CU-004 trasvases (REGN-009, RQF-002)', () => {
+  it('OPSIS-011 da los depósitos con su ocupación y su tipo de aceite', () => {
+    expect(produccion.obtenerDepositos().map((x) => [x.codigo, x.ocupacion, x.ecologico])).toEqual([
+      ['DEP-01', 7000, false], ['DEP-02', 8800, false], ['DEP-03', 4000, false], ['DEP-04', 3850, true],
+    ]);
+  });
+
   it('no mezcla aceite ecológico con API', () => {
     expect(() => produccion.validarTrasvase('DEP-01', 'DEP-04', 1000)).toThrow('DEP-01 es API y DEP-04 es ecológico');
   });
@@ -187,5 +220,22 @@ describe('corrección de recepciones ya descargadas', () => {
     const formulario = { ...r, parcela: 0, tipoProduccion: null, transportista: 'Luis Ortega Ruiz' };
     produccion.actualizarRecepcion('VAL-2026-069', formulario, 'cmendoza');
     expect(r).toMatchObject({ transportista: 'Luis Ortega Ruiz', tipoProduccion: 'aceitunaProduccionIntegrada' });
+  });
+});
+
+describe('Intranet de Oleoestepa (RQF-013 y RQF-014, simulada)', () => {
+  afterEach(() => simularDisponibilidadOleoestepa(true));
+
+  it('consulta la caracterización de un depósito por su código QR', () => {
+    expect(produccion.consultarCaracterizacionDeposito('DEP-04')).toEqual({
+      qr: 'QR-OLEO-DEP04-2026', deposito: 'DEP-04', tipo: 'Virgen Extra', acidez: '0,14º', ecologico: true, certificado: 'AOVE',
+    });
+    expect(enviarCaracterizacionDeposito(deposito('DEP-01'))).toEqual({ deposito: 'DEP-01', qr: 'QR-OLEO-DEP01-2026', recibido: true });
+  });
+
+  it('si la Intranet no responde, avisa con un error de integración', () => {
+    simularDisponibilidadOleoestepa(false);
+    expect(() => produccion.consultarCaracterizacionDeposito('DEP-01'))
+      .toThrow(expect.objectContaining({ name: 'ErrorIntegracion', message: 'La Intranet de Oleoestepa no responde' }));
   });
 });

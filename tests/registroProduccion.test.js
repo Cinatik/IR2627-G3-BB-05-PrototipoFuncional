@@ -127,4 +127,34 @@ describe('seguimiento del proceso', () => {
     expect(lote.codigo).toBe('LA-2026-032');
     expect(entorno.datos().depositos.find((d) => d.codigo === 'DEP-03').ocupacion).toBe(antes + 1000);
   });
+
+  it('el alperujo solo se almacena tras su centrifugado y suma al depósito de alperujo (REGN-008)', () => {
+    completarHastaDecantacion('PROC-042');
+    expect(() => produccion.registrarLoteAlperujo('PROC-042', 9000, 'DAL-01', 'evargas')).toThrow('cuando termine su centrifugado');
+    produccion.iniciarFase('PROC-042', 'batidoAlperujo', 'evargas');
+    produccion.finalizarFase('PROC-042', 'batidoAlperujo', 'evargas');
+    produccion.iniciarFase('PROC-042', 'centHorAlperujo', 'evargas');
+    produccion.guardarParametros([{ tipo: 'Centrifugado', velocidad: 3000 }], 'PROC-042', 'evargas', 'centHorAlperujo');
+    produccion.finalizarFase('PROC-042', 'centHorAlperujo', 'evargas');
+
+    expect(() => produccion.registrarLoteAlperujo('PROC-042', 50000, 'DAL-01', 'evargas')).toThrow('no tiene sitio');
+    expect(produccion.registrarLoteAlperujo('PROC-042', 9000, 'DAL-01', 'evargas'))
+      .toMatchObject({ codigo: 'ALP-2026-019', kg: 9000, deposito: 'DAL-01' });
+    expect(entorno.datos().depositosAlperujo.find((d) => d.codigo === 'DAL-01').ocupacion).toBe(41000);
+  });
+
+  it('el proceso solo se cierra con su aceite almacenado y el alperujo terminado o descartado', () => {
+    const proc = () => produccion.obtenerProceso('PROC-042');
+    expect(() => produccion.finalizarProceso('PROC-042', 'evargas')).toThrow('terminar la decantación');
+    completarHastaDecantacion('PROC-042');
+    expect(() => produccion.finalizarProceso('PROC-042', 'evargas')).toThrow('Antes guarde el aceite');
+    produccion.registrarLoteAceite('PROC-042', 1500, 'DEP-03', 'evargas');
+    expect(produccion.procesoListoParaCerrar(proc())).toBe(false);
+    expect(() => produccion.finalizarProceso('PROC-042', 'evargas')).toThrow('Termine el alperujo');
+
+    produccion.omitirRamaAlperujo('PROC-042', 'evargas');
+    expect(produccion.procesoListoParaCerrar(proc())).toBe(true);
+    expect(produccion.finalizarProceso('PROC-042', 'evargas').fechaFin).toBe('2026-12-19 22:41');
+    expect(produccion.estadoProceso(proc())).toBe('Finalizado');
+  });
 });

@@ -15,14 +15,20 @@ export function almacenEnMemoria(inicial = {}) {
   };
 }
 
-/** Prepara un almacén nuevo con la semilla y fija la hora. Devuelve el almacén de datos. */
+/**
+ * Prepara un almacén nuevo con la semilla y fija la hora. Devuelve el almacén
+ * de datos y `navegador`, el almacenamiento que hace de localStorage: un
+ * almacén nuevo sobre él es otra pestaña del mismo navegador (o una recarga).
+ */
 export function prepararDatosDemostracion(fecha = new Date(2026, 11, 19, 22, 41)) {
-  const almacen = crearAlmacenDatos({ almacen: almacenEnMemoria(), ventana: null });
+  const navegador = almacenEnMemoria();
+  const almacen = crearAlmacenDatos({ almacen: navegador, ventana: null });
   establecerAlmacen(almacen);
   let actual = fecha;
   usarReloj(() => actual);
   return {
     almacen,
+    navegador,
     datos: () => almacen.datos,
     /** Adelanta el reloj unos minutos. */
     avanzar(minutos) {

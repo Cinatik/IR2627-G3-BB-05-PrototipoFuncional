@@ -112,3 +112,30 @@ describe('sin conexión (RQNF-001)', () => {
     expect(obtenerAlmacen().datos.tolvas[0].kg).toBe(18400);
   });
 });
+
+describe('avisos a la interfaz y datos de demostración', () => {
+  it('avisa de cada cambio de estado hasta que se deja de escuchar', () => {
+    const motivos = [];
+    const dejarDeEscuchar = sinConexion.alCambiar((motivo) => motivos.push(motivo));
+    sinConexion.desconectar();
+    sinConexion.ejecutar('registroProduccion.guardarParametros', temperatura(25));
+    sinConexion.reconectar();
+    expect(motivos).toEqual(['desconectado', 'encolada', 'reconectado']);
+
+    dejarDeEscuchar();
+    sinConexion.desconectar();
+    expect(motivos).toHaveLength(3);
+  });
+
+  it('al restablecer los datos de demostración olvida lo pendiente y vuelve a los datos compartidos', () => {
+    sinConexion.desconectar();
+    sinConexion.ejecutar('registroProduccion.guardarParametros', temperatura(28));
+    sinConexion.olvidarPendientes();
+
+    expect(sinConexion.pendientes()).toEqual([]);
+    expect(sinConexion.estaSinConexion()).toBe(false);
+    expect(obtenerAlmacen()).toBe(entorno.almacen);
+    expect(sinConexion.almacenCompartido()).toBe(entorno.almacen);
+    expect(batidoVisible().parametros.some((p) => p.tipo === 'Temperatura')).toBe(false);
+  });
+});

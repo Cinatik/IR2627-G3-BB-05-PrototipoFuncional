@@ -79,6 +79,16 @@ describe('REGN-010: una sola incidencia abierta por recurso', () => {
     expect(segunda.fechaHoraResolucion).toBeNull();
   });
 
+  it('cerrarla anota la hora de resolución una sola vez y deja registrar otra en el recurso', () => {
+    const { incidencia } = incidencias.registrarIncidencia(enTolva('Tolva 1'), null, 'cmendoza');
+    entorno.avanzar(15);
+    expect(incidencias.cerrarIncidencia(incidencia.id, 'cmendoza').fechaHoraResolucion).toBe('2026-12-19 22:56');
+    entorno.avanzar(5);
+    expect(incidencias.cerrarIncidencia(incidencia.id, 'cmendoza').fechaHoraResolucion).toBe('2026-12-19 22:56');
+    expect(() => incidencias.registrarIncidencia(enTolva('Tolva 1', { tipo: 'Derrame' }), null, 'cmendoza')).not.toThrow();
+    expect(() => incidencias.cerrarIncidencia('INC-999', 'cmendoza')).toThrow('No existe la incidencia INC-999');
+  });
+
   it('en molturación el recurso es la línea, aunque se indique el proceso', () => {
     incidencias.registrarIncidencia({ ...enTolva(''), zona: 'Molturación', recurso: 'linea:LIN-1' }, null, 'noelia');
     const { incidenciasAbiertas } = incidencias.prepararResumenIncidencia({ ...enTolva(''), zona: 'Molturación', recurso: 'proceso:PROC-042' }, 'noelia');

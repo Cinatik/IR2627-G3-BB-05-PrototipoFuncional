@@ -21,6 +21,11 @@ describe('acceso (RQNF-013)', () => {
     expect(() => usuarios.comprobarPin('9999')).toThrow('PIN incorrecto');
   });
 
+  it('al cerrar la sesión el usuario deja de estar activo y de recibir alertas (REGN-011)', () => {
+    expect(usuarios.cerrarSesion('cmendoza').activo).toBe(false);
+    expect(incidencias.destinatariosAlertas().map((u) => u.nombreUsuario)).toEqual(['evargas', 'noelia', 'aherrera']);
+  });
+
   it('la oficina es solo para el gerente', () => {
     expect(usuarios.iniciarSesionOficina('antonio@ejemplo.es', 'purisima2026').activo).toBe(true);
     expect(() => usuarios.comprobarAccesoOficina('carlos@ejemplo.es', 'purisima2026')).toThrow('solo para el gerente');
