@@ -10,6 +10,7 @@ import { ErrorNegocio } from '../errores.js';
 import * as trazabilidad from '../servicios/consultaTrazabilidad.js';
 import * as incidencias from '../servicios/gestionIncidencias.js';
 import * as sinConexion from '../servicios/modoSinConexion.js';
+import * as produccion from '../servicios/registroProduccion.js';
 import * as usuarios from '../servicios/usuarios.js';
 import {
     exponerManejadores,
@@ -443,9 +444,19 @@ function openDepositDetail(idx) {
     `;
 }
 
+// Caracterización del depósito en la Intranet de Oleoestepa por su QR (RQF-014)
 function syncOleoestepaQR() {
     const dep = appState.depositos[appState.selectedDepositIndex];
-    showToast(`Intranet Oleoestepa (${dep.codigoQR}): Certificado AOVE · Acidez ${dep.acidez}`);
+    if (sinConexion.estaSinConexion()) {
+        showToast(`Sin conexión con Oleoestepa: última caracterización guardada · ${dep.tipo} · Acidez ${dep.acidez}`);
+        return;
+    }
+    try {
+        const c = produccion.consultarCaracterizacionDeposito(dep.codigo);
+        showToast(`Intranet Oleoestepa (${c.qr}): Certificado ${c.certificado} · Acidez ${c.acidez}`);
+    } catch (error) {
+        showToast(mensajeDeError(error));
+    }
 }
 
 function abrirTrazabilidad(idx) {
@@ -513,25 +524,25 @@ function renderSelectsDepositos() {
     });
 }
 
+// OPSIS-012: cómo quedarían los depósitos; si el trasvase no es posible, el aviso lo da el servicio
 function updateTrasvasePreview() {
-    const origIdx = parseInt(document.getElementById('trasvOrigen').value, 10);
-    const destIdx = parseInt(document.getElementById('trasvDestino').value, 10);
+    const orig = appState.depositos[parseInt(document.getElementById('trasvOrigen').value, 10)];
+    const dest = appState.depositos[parseInt(document.getElementById('trasvDestino').value, 10)];
     const cant = parseInt(document.getElementById('trasvCantidad').value || '0', 10);
-    const orig = appState.depositos[origIdx];
-    const dest = appState.depositos[destIdx];
     const box = document.getElementById('trasvasePreviewBox');
 
-    if (origIdx === destIdx) {
+    if (orig === dest) {
         box.innerHTML = '<p class="text-sm text-amber-800 font-semibold">El depósito de destino tiene que ser distinto del de origen.</p>';
         return;
     }
-    const aviso = cant > orig.ocupacion
-        ? `<p class="text-sm text-red-700 font-semibold">${orig.codigo} solo tiene ${orig.ocupacion.toLocaleString('es-ES')} L.</p>`
-        : dest.ocupacion + cant > dest.capacidad
-            ? `<p class="text-sm text-red-700 font-semibold">En ${dest.codigo} solo caben ${(dest.capacidad - dest.ocupacion).toLocaleString('es-ES')} L más.</p>`
-            : dest.ocupacion > 0 && dest.ecologico !== orig.ecologico
-                ? `<p class="text-sm text-red-700 font-semibold">${orig.codigo} es ${orig.ecologico ? 'ecológico' : 'API'} y ${dest.codigo} es ${dest.ecologico ? 'ecológico' : 'API'}: no se pueden mezclar.</p>`
-                : '';
+    let aviso = '';
+    if (cant > 0) {
+        try {
+            produccion.validarTrasvase(orig.codigo, dest.codigo, cant);
+        } catch (error) {
+            aviso = `<p class="text-sm text-red-700 font-semibold">${mensajeDeError(error)}.</p>`;
+        }
+    }
 
     box.innerHTML = `
         <div class="p-4 rounded-xl bg-[#F9F9F9] border border-neutral-200 space-y-1">
@@ -546,62 +557,26 @@ function updateTrasvasePreview() {
     `;
 }
 
+// CU-004: OPSIS-013, el servicio comprueba el trasvase (REGN-009) y actualiza los dos depósitos (RQF-002)
 function submitTrasvase(e) {
     e.preventDefault();
-    const origIdx = parseInt(document.getElementById('trasvOrigen').value, 10);
     const destIdx = parseInt(document.getElementById('trasvDestino').value, 10);
+    const orig = appState.depositos[parseInt(document.getElementById('trasvOrigen').value, 10)];
+    const dest = appState.depositos[destIdx];
     const cant = parseInt(document.getElementById('trasvCantidad').value || '0', 10);
     const mezcla = document.getElementById('trasvMezcla').checked;
-    const orig = appState.depositos[origIdx];
-    const dest = appState.depositos[destIdx];
-
-    if (origIdx === destIdx) {
-        showToast('Seleccione un depósito destino diferente al origen');
-        return;
-    }
-    if (cant > orig.ocupacion) {
-        showToast(`${orig.codigo} solo tiene ${orig.ocupacion.toLocaleString('es-ES')} L`);
-        return;
-    }
-    if (dest.ocupacion + cant > dest.capacidad) {
-        showToast(`En ${dest.codigo} solo caben ${(dest.capacidad - dest.ocupacion).toLocaleString('es-ES')} L más`);
-        return;
-    }
-
-    // RN: no se trasvasa ecológico a API ni al revés
-    if (dest.ocupacion > 0 && dest.ecologico !== orig.ecologico) {
-        showToast(`No se puede: ${orig.codigo} es ${orig.ecologico ? 'ecológico' : 'API'} y ${dest.codigo} es ${dest.ecologico ? 'ecológico' : 'API'}`);
-        return;
-    }
-
-    // El trasvase genera un lote de aceite en el depósito de destino
     const comentario = document.getElementById('trasvComentario').value.trim();
-    const lote = `LA-2026-${String(appState.contadorLoteAceite).padStart(3, '0')}`;
-    appState.contadorLoteAceite++;
-    const fecha = ahora();
-
-    if (dest.ocupacion === 0) dest.ecologico = orig.ecologico;
-    orig.ocupacion -= cant;
-    dest.ocupacion += cant;
-    dest.lotes.push(`Lote ${lote} (trasvase desde ${orig.codigo})`);
-    if (mezcla) {
-        dest.esMezcla = true;
-        dest.comentariosMezcla = dest.comentariosMezcla ? `${dest.comentariosMezcla}; ${comentario}` : comentario;
+    try {
+        const { aplicada, resultado } = operar('registroProduccion.ejecutarTrasvase',
+            [orig.codigo, dest.codigo, cant, mezcla ? comentario : null, usuarioActual()], `Trasvase ${orig.codigo} → ${dest.codigo}`);
+        document.getElementById('trasvCantidad').value = '';
+        document.getElementById('trasvComentario').value = '';
+        renderTodo();
+        openDepositDetail(destIdx);
+        recordOperation(`Trasvase ${cant.toLocaleString('es-ES')} L (${orig.codigo} → ${dest.codigo}) · lote ${resultado.loteAceite}`, aplicada);
+    } catch (error) {
+        showToast(mensajeDeError(error));
     }
-    if (orig.ocupacion === 0) {
-        orig.lotes = [];
-        orig.esMezcla = false;
-        orig.comentariosMezcla = '';
-    }
-    appState.trasvases.unshift({ fechaHora: fecha, cantidad: cant, origen: orig.codigo, destino: dest.codigo, loteAceite: lote });
-    dest.trasvasesRecibidos = dest.trasvasesRecibidos || [];
-    dest.trasvasesRecibidos.push({ desde: orig.codigo, litros: cant, fecha, lote, comentario: mezcla ? comentario : '' });
-
-    document.getElementById('trasvCantidad').value = '';
-    document.getElementById('trasvComentario').value = '';
-    renderTodo();
-    openDepositDetail(destIdx);
-    recordOperation(`Trasvase ${cant.toLocaleString('es-ES')} L (${orig.codigo} → ${dest.codigo}) · lote ${lote}`);
 }
 
 /* Expediciones (Expedicion, Extraccion, DocumentoExpedicion) */
@@ -614,10 +589,6 @@ function textoExtracciones(exp) {
     return exp.extracciones.map(x => `${x.deposito} (${x.cantidad.toLocaleString('es-ES')} L)`).join(' + ');
 }
 
-
-function siguienteCodigoExpedicion() {
-    return `EXP-2026-0${appState.expediciones.length + 2}`;
-}
 
 function renderExpediciones() {
     const badgeEstado = estado => estado === 'Enviada' ? 'bg-emerald-100 text-emerald-800' :
@@ -640,7 +611,12 @@ function renderExpediciones() {
                     : ''}</td>
         </tr>
     `).join('');
-    document.getElementById('expNextCodeBadge').textContent = siguienteCodigoExpedicion();
+    document.getElementById('expNextCodeBadge').textContent = produccion.siguienteCodigoExpedicion();
+}
+
+// Expedición en curso (se guarda su código)
+function expedicionActual() {
+    return appState.currentExpedition ? produccion.obtenerExpedicion(appState.currentExpedition) : null;
 }
 
 function abrirNuevaExpedicion() {
@@ -703,51 +679,32 @@ function actualizarTotalExpedicion() {
     document.getElementById('expTotal').textContent = `${total.toLocaleString('es-ES')} L`;
 }
 
+// CU-005: OPSIS-014, la expedición queda pendiente de firma (REGN-005, REGN-006)
 function submitExpedicion(e) {
     e.preventDefault();
-    const usados = new Set();
-    const extracciones = [];
-    for (const f of leerExtracciones()) {
-        const dep = appState.depositos[parseInt(f.depIndex, 10)];
-        if (usados.has(dep.codigo)) {
-            showToast(`${dep.codigo} está repetido: ponga sus litros en una sola fila`);
-            return;
-        }
-        if (f.cantidad > dep.ocupacion) {
-            showToast(`${dep.codigo} solo tiene ${dep.ocupacion.toLocaleString('es-ES')} L`);
-            return;
-        }
-        usados.add(dep.codigo);
-        extracciones.push({ deposito: dep.codigo, cantidad: f.cantidad });
-    }
-
+    const extracciones = leerExtracciones().map(f => ({
+        deposito: appState.depositos[parseInt(f.depIndex, 10)].codigo,
+        cantidad: f.cantidad
+    }));
     const datos = {
-        transportista: document.getElementById('expChofer').value.trim(),
-        dni: document.getElementById('expDni').value.trim().toUpperCase(),
-        matricula: document.getElementById('expMatricula').value.trim().toUpperCase(),
-        extracciones
+        transportista: document.getElementById('expChofer').value,
+        dni: document.getElementById('expDni').value,
+        matricula: document.getElementById('expMatricula').value
     };
-
-    // Al registrarla queda pendiente de firma (si se corrige antes de firmar, se actualiza la misma)
-    let exp = appState.currentExpedition;
-    if (exp && exp.estado === 'Pendiente') {
-        Object.assign(exp, datos);
-    } else {
-        exp = {
-            code: siguienteCodigoExpedicion(),
-            ...datos,
-            registradaPor: appState.profile.fullName,
-            estado: 'Pendiente',
-            fechaEnvio: null,
-            firma: null,
-            documento: null
-        };
-        appState.expediciones.unshift(exp);
-        appState.currentExpedition = exp;
+    // Si se corrige antes de firmar, se actualiza la misma expedición
+    const pendiente = expedicionActual();
+    const codigo = pendiente && pendiente.estado === 'Pendiente' ? pendiente.code : null;
+    try {
+        const { aplicada, resultado: exp } = operar('registroProduccion.procesarDatosExpedicion',
+            [datos, extracciones, { codigo }, usuarioActual()], 'Datos de la expedición');
+        appState.currentExpedition = exp.code;
+        renderExpediciones();
+        renderKpis();
+        if (!aplicada) recordOperation(`Expedición ${exp.code} registrada`, false);
+        mostrarFirma(exp);
+    } catch (error) {
+        showToast(mensajeDeError(error));
     }
-    renderExpediciones();
-    renderKpis();
-    mostrarFirma(exp);
 }
 
 function mostrarFirma(exp) {
@@ -760,8 +717,8 @@ function mostrarFirma(exp) {
 
 // Retoma una expedición pendiente desde el historial
 function retomarExpedicion(code) {
-    const exp = appState.expediciones.find(e => e.code === code);
-    appState.currentExpedition = exp;
+    const exp = produccion.obtenerExpedicion(code);
+    appState.currentExpedition = exp.code;
     document.getElementById('expChofer').value = exp.transportista;
     document.getElementById('expDni').value = exp.dni;
     document.getElementById('expMatricula').value = exp.matricula;
@@ -850,9 +807,10 @@ function clearSignatureCanvas() {
     sigHasStrokes = false;
 }
 
+// CU-005: OPSIS-015, firma del transportista y albarán digital
 function confirmSignatureAndGenerateDoc() {
-    const exp = appState.currentExpedition;
-    if (!exp) {
+    const actual = expedicionActual();
+    if (!actual) {
         showToast('Registre primero la expedición');
         return;
     }
@@ -860,9 +818,14 @@ function confirmSignatureAndGenerateDoc() {
         showToast('Falta la firma del transportista');
         return;
     }
-    exp.estado = 'Firmada';
-    exp.firma = sigCanvas.toDataURL('image/png');
-    exp.documento = { numero: exp.code.replace('EXP', 'DOC'), fechaGeneracion: ahora() };
+    let exp, aplicada;
+    try {
+        ({ aplicada, resultado: exp } = operar('registroProduccion.firmarYGenerarAlbaran',
+            [actual.code, sigCanvas.toDataURL('image/png'), usuarioActual()], `Firma de ${actual.code}`));
+    } catch (error) {
+        showToast(mensajeDeError(error));
+        return;
+    }
     renderExpediciones();
     renderKpis();
 
@@ -874,36 +837,26 @@ function confirmSignatureAndGenerateDoc() {
     document.getElementById('docLitros').textContent = `${cantidadTotal(exp).toLocaleString('es-ES')} L`;
     document.getElementById('docChofer').textContent = exp.transportista;
     document.getElementById('docSignatureImg').src = exp.firma;
+    if (!aplicada) recordOperation(`Albarán ${exp.documento.numero} generado`, false);
     mostrarPasoExpedicion('documento');
 }
 
-// Firmada -> enviada: el transportista sale de la almazara
+// CU-005: OPSIS-016, la cisterna sale: se descuenta el aceite de los depósitos (RQF-002)
 function enviarExpedicion(exp) {
-    const falta = exp.extracciones.find(x => appState.depositos.find(d => d.codigo === x.deposito).ocupacion < x.cantidad);
-    if (falta) {
-        showToast(`${falta.deposito} ya no tiene ${falta.cantidad.toLocaleString('es-ES')} L`);
+    try {
+        const { aplicada } = operar('registroProduccion.confirmarSalidaExpedicion', [exp.code, usuarioActual()], `Salida de ${exp.code}`);
+        renderTodo();
+        openDepositDetail(appState.selectedDepositIndex);
+        recordOperation(`Expedición ${exp.code} enviada (${cantidadTotal(exp).toLocaleString('es-ES')} L)`, aplicada);
+        return true;
+    } catch (error) {
+        showToast(mensajeDeError(error));
         return false;
     }
-    // Se descuenta de cada depósito lo que se ha extraído
-    exp.extracciones.forEach(x => {
-        const dep = appState.depositos.find(d => d.codigo === x.deposito);
-        dep.ocupacion -= x.cantidad;
-        if (dep.ocupacion === 0) {
-            dep.lotes = [];
-            dep.esMezcla = false;
-            dep.comentariosMezcla = '';
-        }
-    });
-    exp.estado = 'Enviada';
-    exp.fechaEnvio = ahora();
-    renderTodo();
-    openDepositDetail(appState.selectedDepositIndex);
-    recordOperation(`Expedición ${exp.code} enviada (${cantidadTotal(exp).toLocaleString('es-ES')} L)`);
-    return true;
 }
 
 function finishExpedicion() {
-    const exp = appState.currentExpedition;
+    const exp = expedicionActual();
     if (!exp || exp.estado !== 'Firmada') {
         showToast('La expedición tiene que estar firmada antes de enviarla');
         return;
@@ -912,7 +865,7 @@ function finishExpedicion() {
 }
 
 function confirmarSalida(code) {
-    enviarExpedicion(appState.expediciones.find(e => e.code === code));
+    enviarExpedicion(produccion.obtenerExpedicion(code));
 }
 
 /* Gestión de usuarios */
@@ -970,46 +923,31 @@ function openUserForm(idx) {
     document.getElementById('staffPassword').value = '';
 }
 
+// Gestión de usuarios (solo el gerente, RQNF-015)
 function saveStaffUser(e) {
     e.preventDefault();
     const idxStr = document.getElementById('staffEditIndex').value;
     const actual = idxStr === '' ? null : appState.staffUsers[parseInt(idxStr, 10)];
-    const userObj = {
-        nombreCompleto: document.getElementById('staffFullName').value.trim(),
-        nombreUsuario: document.getElementById('staffUserName').value.trim(),
-        email: document.getElementById('staffEmail').value.trim(),
-        numeroTelefono: document.getElementById('staffPhone').value.trim(),
-        pin: document.getElementById('staffPin').value.trim(),
+    const cuenta = {
+        nombreCompleto: document.getElementById('staffFullName').value,
+        nombreUsuario: document.getElementById('staffUserName').value,
+        email: document.getElementById('staffEmail').value,
+        numeroTelefono: document.getElementById('staffPhone').value,
+        pin: document.getElementById('staffPin').value,
         rol: document.getElementById('staffRole').value,
-        contrasenya: document.getElementById('staffPassword').value || (actual ? actual.contrasenya : ''),
-        // Activo no se edita: depende de si el usuario tiene la sesión iniciada
-        activo: actual ? actual.activo : false
+        contrasenya: document.getElementById('staffPassword').value
     };
-
-    if (!/^\d{4}$/.test(userObj.pin)) {
-        showToast('El PIN debe tener 4 dígitos');
-        return;
+    try {
+        const eraYo = actual && appState.profile && actual.nombreUsuario === appState.profile.userName;
+        const { aplicada, resultado: u } = operar('usuarios.guardarUsuario',
+            [cuenta, actual ? actual.nombreUsuario : null, usuarioActual()], actual ? `Editar ${actual.nombreUsuario}` : 'Nuevo usuario');
+        if (eraYo) cargarPerfil(u);
+        renderStaffUsers();
+        recordOperation(`Usuario ${u.nombreCompleto} ${actual ? 'actualizado' : 'creado'}`, aplicada);
+        openUserForm(null);
+    } catch (error) {
+        showToast(mensajeDeError(error));
     }
-    if (appState.staffUsers.some(u => u !== actual && u.pin === userObj.pin)) {
-        showToast('Ese PIN ya lo usa otro usuario');
-        return;
-    }
-    if (appState.staffUsers.some(u => u !== actual && u.nombreUsuario.toLowerCase() === userObj.nombreUsuario.toLowerCase())) {
-        showToast('Ese nombre de usuario ya existe');
-        return;
-    }
-
-    if (actual) {
-        const eraYo = appState.profile && actual.nombreUsuario === appState.profile.userName;
-        Object.assign(actual, userObj);
-        if (eraYo) cargarPerfil(actual);
-        recordOperation(`Usuario ${userObj.nombreCompleto} actualizado`);
-    } else {
-        appState.staffUsers.push(userObj);
-        recordOperation(`Usuario ${userObj.nombreCompleto} creado`);
-    }
-    renderStaffUsers();
-    openUserForm(null);
 }
 
 /* Alertas e incidencias */
@@ -1227,32 +1165,25 @@ function toggleNotifications() {
     showToast(`Notificaciones ${appState.notificationsEnabled ? 'activadas' : 'desactivadas'}`);
 }
 
+// Perfil propio del gerente
 function saveProfileChanges(e) {
     e.preventDefault();
-    const user = appState.staffUsers.find(u => u.nombreUsuario === appState.profile.userName);
-    const datos = {
-        nombreCompleto: document.getElementById('editFullName').value.trim(),
-        nombreUsuario: document.getElementById('editUserName').value.trim(),
-        email: document.getElementById('editEmail').value.trim(),
-        numeroTelefono: document.getElementById('editPhone').value.trim(),
-        pin: document.getElementById('editPin').value.trim()
+    const cambios = {
+        nombreCompleto: document.getElementById('editFullName').value,
+        nombreUsuario: document.getElementById('editUserName').value,
+        email: document.getElementById('editEmail').value,
+        numeroTelefono: document.getElementById('editPhone').value,
+        pin: document.getElementById('editPin').value,
+        contrasenya: document.getElementById('editPassword').value
     };
-
-    if (!/^\d{4}$/.test(datos.pin)) {
-        showToast('El PIN debe tener 4 dígitos');
-        return;
+    try {
+        const { aplicada, resultado: u } = operar('usuarios.actualizarPerfil', [appState.profile.userName, cambios], 'Perfil');
+        cargarPerfil(u);
+        renderStaffUsers();
+        recordOperation('Perfil actualizado', aplicada);
+    } catch (error) {
+        showToast(mensajeDeError(error));
     }
-    if (appState.staffUsers.some(u => u !== user && u.pin === datos.pin)) {
-        showToast('Ese PIN no está disponible');
-        return;
-    }
-
-    const nuevaContrasenya = document.getElementById('editPassword').value;
-    if (nuevaContrasenya) datos.contrasenya = nuevaContrasenya;
-    Object.assign(user, datos);
-    cargarPerfil(user);
-    renderStaffUsers();
-    recordOperation('Perfil actualizado');
 }
 
 function openLoginModal() {
