@@ -18,6 +18,8 @@ export const ROLES = Object.freeze({
 
 const TODOS = Object.keys(ROLES);
 const MOLINO = ['operarioMolino', 'jefeMolino', 'gerente'];
+const PATIO = ['operarioPatio', 'jefePatio', 'gerente'];
+const GERENTE = ['gerente'];
 
 /**
  * Qué roles pueden hacer cada acción. Los operarios solo registran datos de
@@ -28,6 +30,12 @@ const PERMISOS = Object.freeze({
   gestionarProceso: { roles: MOLINO, texto: 'gestionar los procesos de molturación' },
   registrarIncidencia: { roles: TODOS, texto: 'registrar incidencias' },
   consultarTrazabilidad: { roles: TODOS, texto: 'consultar la trazabilidad' },
+  // Patio: recepciones, planificación y vaciado de tolvas (en el prototipo validado los hace el personal de patio)
+  registrarRecepcion: { roles: PATIO, texto: 'registrar recepciones de aceituna' },
+  gestionarTolvas: { roles: PATIO, texto: 'planificar ni vaciar tolvas' },
+  // Bodega: trasvases y expediciones (solo el gerente valida la expedición de cisternas)
+  gestionarBodega: { roles: GERENTE, texto: 'registrar trasvases ni expediciones' },
+  gestionarUsuarios: { roles: GERENTE, texto: 'gestionar usuarios' },
 });
 
 /** Usuario por su nombre de usuario, o null. */
@@ -120,5 +128,90 @@ export function cerrarSesion(nombreUsuario) {
     usuario.activo = false;
     confirmarCambios();
   }
+  return usuario;
+}
+
+// ---------------------------------------------------------------------------
+// Gestión de usuarios (solo el gerente) y perfil propio
+// ---------------------------------------------------------------------------
+
+/** Comprueba PIN, nombre de usuario y datos obligatorios de una cuenta. */
+function comprobarCuenta(cuenta, actual) {
+  const otros = datos().staffUsers.filter((u) => u !== actual);
+  if (!cuenta.nombreCompleto || !cuenta.nombreUsuario || !cuenta.email) {
+    throw new ErrorNegocio('DATO_NO_VALIDO', 'Indique el nombre, el nombre de usuario y el correo');
+  }
+  if (!/^\d{4}$/.test(cuenta.pin)) throw new ErrorNegocio('PIN_NO_VALIDO', 'El PIN debe tener 4 dígitos');
+  if (otros.some((u) => u.pin === cuenta.pin)) throw new ErrorNegocio('PIN_EN_USO', 'Ese PIN ya lo usa otro usuario');
+  if (otros.some((u) => u.nombreUsuario.toLowerCase() === cuenta.nombreUsuario.toLowerCase())) {
+    throw new ErrorNegocio('USUARIO_REPETIDO', 'Ese nombre de usuario ya existe');
+  }
+  if (!ROLES[cuenta.rol]) throw new ErrorNegocio('DATO_NO_VALIDO', 'Rol no válido');
+}
+
+/** Si cambia el nombre de usuario, sus alertas le siguen llegando. */
+function renombrarUsuario(anterior, nuevo) {
+  if (anterior === nuevo) return;
+  for (const alerta of datos().alertas) {
+    if (alerta.destinatario === anterior) alerta.destinatario = nuevo;
+  }
+}
+
+const limpiar = (texto) => String(texto ?? '').trim();
+
+/**
+ * Crea o edita una cuenta de usuario (solo el gerente, RQNF-015). La
+ * contraseña solo cambia si se indica una nueva; el campo activo no se edita:
+ * depende de si el usuario tiene la sesión abierta.
+ *
+ * @param {object} cuenta nombreCompleto, nombreUsuario, email, numeroTelefono, pin, rol y contrasenya
+ * @param {string|null} nombreUsuarioActual cuenta que se edita, o null para crear una
+ */
+export function guardarUsuario(cuenta, nombreUsuarioActual, nombreUsuarioGestor) {
+  exigirPermiso(nombreUsuarioGestor, 'gestionarUsuarios');
+  const actual = nombreUsuarioActual ? exigirUsuario(nombreUsuarioActual) : null;
+  const nueva = {
+    nombreCompleto: limpiar(cuenta.nombreCompleto),
+    nombreUsuario: limpiar(cuenta.nombreUsuario),
+    email: limpiar(cuenta.email),
+    numeroTelefono: limpiar(cuenta.numeroTelefono),
+    pin: limpiar(cuenta.pin),
+    rol: cuenta.rol,
+  };
+  comprobarCuenta(nueva, actual);
+  const contrasenya = cuenta.contrasenya || actual?.contrasenya;
+  if (!contrasenya) throw new ErrorNegocio('DATO_NO_VALIDO', 'Indique una contraseña inicial');
+
+  if (actual) {
+    renombrarUsuario(actual.nombreUsuario, nueva.nombreUsuario);
+    Object.assign(actual, nueva, { contrasenya });
+    confirmarCambios();
+    return actual;
+  }
+  const usuario = { ...nueva, contrasenya, activo: false };
+  datos().staffUsers.push(usuario);
+  confirmarCambios();
+  return usuario;
+}
+
+/**
+ * Cada usuario edita su perfil. Solo el gerente puede cambiar su rol.
+ *
+ * @param {object} cambios nombreCompleto, nombreUsuario, email, numeroTelefono, pin y, opcionalmente, rol y contrasenya
+ */
+export function actualizarPerfil(nombreUsuario, cambios) {
+  const usuario = exigirUsuario(nombreUsuario);
+  const nueva = {
+    nombreCompleto: limpiar(cambios.nombreCompleto),
+    nombreUsuario: limpiar(cambios.nombreUsuario),
+    email: limpiar(cambios.email),
+    numeroTelefono: limpiar(cambios.numeroTelefono),
+    pin: limpiar(cambios.pin),
+    rol: usuario.rol === 'gerente' && cambios.rol ? cambios.rol : usuario.rol,
+  };
+  comprobarCuenta(nueva, usuario);
+  renombrarUsuario(usuario.nombreUsuario, nueva.nombreUsuario);
+  Object.assign(usuario, nueva, cambios.contrasenya ? { contrasenya: cambios.contrasenya } : {});
+  confirmarCambios();
   return usuario;
 }

@@ -20,6 +20,19 @@ export const OPERACIONES = Object.freeze({
   'registroProduccion.registrarLoteAceite': produccion.registrarLoteAceite,
   'registroProduccion.registrarLoteAlperujo': produccion.registrarLoteAlperujo,
   'registroProduccion.finalizarProceso': produccion.finalizarProceso,
+  // Recepciones y tolvas (CU-006 y CU-007)
+  'registroProduccion.crearAgricultor': produccion.crearAgricultor,
+  'registroProduccion.registrarRecepcion': produccion.registrarRecepcion,
+  'registroProduccion.actualizarRecepcion': produccion.actualizarRecepcion,
+  'registroProduccion.eliminarRecepcion': produccion.eliminarRecepcion,
+  'registroProduccion.finalizarDescarga': produccion.finalizarDescarga,
+  'registroProduccion.ejecutarPlanificacionLote': produccion.ejecutarPlanificacionLote,
+  'registroProduccion.ejecutarVaciadoYCrearProceso': produccion.ejecutarVaciadoYCrearProceso,
+  // Bodega (CU-004 y CU-005)
+  'registroProduccion.ejecutarTrasvase': produccion.ejecutarTrasvase,
+  'registroProduccion.procesarDatosExpedicion': produccion.procesarDatosExpedicion,
+  'registroProduccion.firmarYGenerarAlbaran': produccion.firmarYGenerarAlbaran,
+  'registroProduccion.confirmarSalidaExpedicion': produccion.confirmarSalidaExpedicion,
   // Gestión de incidencias (CU-002)
   'gestionIncidencias.registrarIncidencia': incidencias.registrarIncidencia,
   'gestionIncidencias.actualizarIncidencia': incidencias.actualizarIncidencia,
@@ -30,4 +43,6 @@ export const OPERACIONES = Object.freeze({
   // Usuarios: quién está trabajando (activo) para las alertas (REGN-011)
   'usuarios.abrirSesion': usuarios.abrirSesion,
   'usuarios.cerrarSesion': usuarios.cerrarSesion,
+  'usuarios.guardarUsuario': usuarios.guardarUsuario,
+  'usuarios.actualizarPerfil': usuarios.actualizarPerfil,
 });
