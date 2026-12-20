@@ -189,7 +189,7 @@ function recordOperation(description, aplicada = true) {
 function updateSyncBadge() {
     const badge = document.getElementById('syncQueueBadge');
     const pendientes = sinConexion.pendientes().length;
-    badge.textContent = `${pendientes} pendientes`;
+    badge.textContent = `${pendientes} ${pendientes === 1 ? 'pendiente' : 'pendientes'}`;
     badge.classList.toggle('hidden', pendientes === 0);
 }
 
