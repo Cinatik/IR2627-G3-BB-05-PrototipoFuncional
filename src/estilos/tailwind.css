@@ -1,0 +1,11 @@
+/*
+ * Tailwind compilado para las dos páginas.
+ *
+ * Cada página lo enlaza al final de <head>, después de su bloque <style>
+ * propio, como hacía el CDN de Tailwind: así, cuando una clase propia
+ * (m3-filled-btn, m3-filled-input…) y una utilidad (text-[11px]…) fijan la
+ * misma propiedad, sigue ganando la utilidad y el aspecto no cambia.
+ */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;

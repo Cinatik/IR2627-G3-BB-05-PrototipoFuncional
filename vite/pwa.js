@@ -38,9 +38,8 @@ const APLICACIONES = {
   },
 };
 
-/** Recursos de otros dominios que usa la interfaz: el service worker los guarda al usarlos. */
-const DOMINIOS_EXTERNOS = ['cdn.tailwindcss.com', 'fonts.googleapis.com', 'fonts.gstatic.com'];
-const EXTERNOS_PRECARGA = ['https://cdn.tailwindcss.com'];
+/** Recursos de otros dominios que usa la interfaz (las fuentes): el service worker los guarda al usarlos. */
+const DOMINIOS_EXTERNOS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
 
 const carpetaIconos = fileURLToPath(new URL('../public/iconos', import.meta.url));
 
@@ -72,7 +71,6 @@ function serviceWorker(version, precarga, fuentes) {
 const VERSION = ${JSON.stringify(version)};
 const CACHE = 'almazara-' + VERSION;
 const PRECARGA = ${JSON.stringify(precarga, null, 2)};
-const EXTERNOS_PRECARGA = ${JSON.stringify(EXTERNOS_PRECARGA)};
 const FUENTES = ${JSON.stringify(fuentes)};
 // Los archivos propios no cambian (llevan un hash): se ignoran Vary y la consulta al buscarlos
 const BUSQUEDA = { ignoreSearch: true, ignoreVary: true };
@@ -82,14 +80,7 @@ self.addEventListener('install', (evento) => {
   evento.waitUntil((async () => {
     const cache = await caches.open(CACHE);
     await cache.addAll(PRECARGA);
-    // El CDN de Tailwind y las fuentes: si no se pueden descargar ahora, se guardarán al usarlos
-    await Promise.all(EXTERNOS_PRECARGA.map(async (url) => {
-      try {
-        await cache.put(url, await fetch(url, { mode: 'no-cors' }));
-      } catch {
-        // sin red durante la instalación
-      }
-    }));
+    // Las fuentes: si no se pueden descargar ahora, se guardarán al usarlas
     await Promise.all(FUENTES.map(async (url) => {
       try {
         const hoja = await fetch(url);
@@ -134,7 +125,7 @@ async function guardadaPrimero(peticion) {
   return respuesta;
 }
 
-// CDN y fuentes: la copia guardada al momento y se actualiza en segundo plano
+// Fuentes: la copia guardada al momento y se actualiza en segundo plano
 async function guardadaYActualizar(evento) {
   const cache = await caches.open(CACHE);
   const guardada = await cache.match(evento.request, { ignoreVary: true });

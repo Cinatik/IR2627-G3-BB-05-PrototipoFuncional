@@ -228,8 +228,6 @@ Añadir a pantalla de inicio». Tras la primera visita, las dos páginas abren a
 - **Acceso de demostración.** En la tablet no se comprueba la contraseña: el PIN identifica al usuario.
   Las contraseñas de demostración se guardan sin cifrar en el navegador.
 - **Caída de la red simulada con un botón**, además de reaccionar a la red real del navegador.
-- **Tailwind desde su CDN**, como en el prototipo de interfaz. El service worker lo guarda para poder
-  abrir sin conexión.
 - **Datos inventados.** Los nombres de personas, agricultores, transportistas y matrículas no son reales.
 
 ## Diferencias con la documentación
@@ -266,7 +264,8 @@ Cuando el prototipo validado con el cliente y la ERS o el DAS no coinciden, se h
 
 ## Ejecutar en local
 
-Requiere Node.js 20.19 o superior.
+Requiere Node.js 20.19 o superior. Los estilos son Tailwind CSS 3, que Vite compila al arrancar o al
+construir la aplicación: no hace falta ningún paso aparte.
 
 ```bash
 npm install
@@ -308,6 +307,7 @@ index.html             Página de planta (móvil y tablet), evolución del proto
 gerencia.html          Página de oficina del gerente
 src/
   config.js            Nombre de la cooperativa, municipio y dominio de correo de los datos de ejemplo
+  estilos/             Entrada de Tailwind CSS, que se compila con Vite (tailwind.config.js)
   interfaz/            Capa de presentación de las dos páginas
   servicios/           Lógica de negocio (operaciones OPSIS del DAS)
   integracion/         Pasarelas simuladas con el ERP y con Oleoestepa
