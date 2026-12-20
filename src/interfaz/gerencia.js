@@ -6,10 +6,10 @@
  * localStorage; appState solo guarda aquí el estado de la pantalla.
  */
 import { COOPERATIVA } from '../config.js';
-import { obtenerAlmacen } from '../datos/persistencia.js';
 import { ErrorNegocio } from '../errores.js';
 import * as trazabilidad from '../servicios/consultaTrazabilidad.js';
 import * as incidencias from '../servicios/gestionIncidencias.js';
+import * as sinConexion from '../servicios/modoSinConexion.js';
 import * as usuarios from '../servicios/usuarios.js';
 import {
     exponerManejadores,
@@ -26,7 +26,9 @@ import {
     renderizarInforme,
 } from './componentes.js';
 
-const almacen = obtenerAlmacen();
+// RQNF-001: el equipo de oficina también puede trabajar sin conexión. Se inicia
+// antes de leer ningún dato: si se quedó sin conexión, se recupera su vista local.
+sinConexion.iniciarModoSinConexion({ dispositivo: 'oficina' });
 
 const viewHeaders = {
     'resumen': { title: 'Panel General de Gerencia', sub: `Campaña 2026/2027 · ${COOPERATIVA.municipio} (${COOPERATIVA.provincia})` },
@@ -42,8 +44,6 @@ const viewHeaders = {
 // Mismos datos que la tablet: es un único sistema con dos accesos (tablet con PIN y oficina con usuario y contraseña).
 // Aquí solo está el estado de la pantalla; los datos compartidos se añaden con vincularDatosCompartidos.
 const appState = vincularDatosCompartidos({
-    isOffline: false,
-    offlineQueue: [],
     notificationsEnabled: true,
     selectedDepositIndex: 0,
     trazabilidadDeposito: 0,
@@ -51,7 +51,7 @@ const appState = vincularDatosCompartidos({
     profile: null,
     selectedProcesoCodigo: null,
     faseEditando: null
-}, almacen);
+});
 
 function ahora() {
     const d = new Date();
@@ -78,6 +78,8 @@ window.addEventListener('DOMContentLoaded', () => {
     openDepositDetail(0);
     initSignatureCanvas();
     activarResaltadoCamposObligatorios(document);
+    pintarEstadoConexion();
+    if (!navigator.onLine) desconectar('red');
     navigateDesktop('resumen');
     openLoginModal();
 });
@@ -112,50 +114,78 @@ function navigateDesktop(viewId) {
 }
 
 /* Simulación de conexión Online / Offline */
+// Botón de conexión: simula la caída de la red de la oficina (RQNF-001). Al
+// reconectar, las operaciones pendientes se aplican y el contador vuelve a cero.
 function toggleOfflineMode() {
-    appState.isOffline = !appState.isOffline;
-    const btn = document.getElementById('offlineToggleBtn');
-    const dot = document.getElementById('offlineDot');
-    const label = document.getElementById('offlineLabel');
-
-    if (appState.isOffline) {
-        btn.className = 'flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-amber-100 border border-amber-400 text-amber-900 text-xs font-semibold cursor-pointer transition';
-        dot.className = 'w-2.5 h-2.5 rounded-full bg-amber-500';
-        label.textContent = 'Offline (guardado local)';
-        showToast('Sin conexión: los cambios se guardan en local');
+    if (!sinConexion.estaSinConexion()) {
+        desconectar('manual');
     } else {
-        btn.className = 'flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-50 border border-emerald-300 text-emerald-800 text-xs font-semibold cursor-pointer transition';
-        dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500';
-        label.textContent = 'Online';
-        if (appState.offlineQueue.length > 0) {
-            const count = appState.offlineQueue.length;
-            appState.offlineQueue = [];
-            updateSyncBadge();
-            showToast(`Conexión recuperada: ${count} registro(s) sincronizados`);
-        } else {
-            showToast('Conexión restablecida');
-        }
+        reconectar();
     }
 }
 
-function recordOperation(description) {
-    if (appState.isOffline) {
-        appState.offlineQueue.push(description);
-        updateSyncBadge();
-        showToast(`Guardado localmente (Offline): ${description}`);
-    } else {
-        showToast(description);
+let desconexionPorRed = false;
+
+function desconectar(motivo) {
+    if (sinConexion.estaSinConexion()) return;
+    sinConexion.desconectar();
+    desconexionPorRed = motivo === 'red';
+    pintarEstadoConexion();
+    showToast('Sin conexión: los cambios se guardan en local');
+}
+
+function reconectar() {
+    const { aplicadas, fallidas } = sinConexion.reconectar();
+    desconexionPorRed = false;
+    pintarEstadoConexion();
+    refrescarPantalla();
+    showToast(aplicadas.length ? `Conexión recuperada: ${aplicadas.length} registro(s) sincronizados` : 'Conexión restablecida');
+    if (fallidas.length) {
+        mostrarDialogo({
+            titulo: `${fallidas.length} registro(s) no se han podido sincronizar`,
+            parrafos: [
+                ...fallidas.map(f => `${f.op.descripcion || f.op.operacion}: ${f.mensaje}`),
+                'Los datos han cambiado mientras el equipo estaba sin conexión. Revíselos y vuelva a registrarlos si hace falta.'
+            ],
+            botones: [{ valor: 'ok', texto: 'Entendido', principal: true }]
+        });
     }
+}
+
+// Botón y contador de pendientes según el estado de la conexión
+function pintarEstadoConexion() {
+    const sin = sinConexion.estaSinConexion();
+    document.getElementById('offlineToggleBtn').className = sin
+        ? 'flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-amber-100 border border-amber-400 text-amber-900 text-xs font-semibold cursor-pointer transition'
+        : 'flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-50 border border-emerald-300 text-emerald-800 text-xs font-semibold cursor-pointer transition';
+    document.getElementById('offlineDot').className = sin ? 'w-2.5 h-2.5 rounded-full bg-amber-500' : 'w-2.5 h-2.5 rounded-full bg-emerald-500';
+    document.getElementById('offlineLabel').textContent = sin ? 'Offline (guardado local)' : 'Online';
+    updateSyncBadge();
+}
+
+// Vuelve a pintar las vistas (tras sincronizar o deshacer cambios)
+function refrescarPantalla() {
+    renderTodo();
+    renderTrazabilidad();
+}
+
+// Ejecuta una operación de servicio: con conexión se aplica; sin conexión queda pendiente en el equipo
+function operar(nombre, argumentos, descripcion) {
+    const { aplicada, resultado } = sinConexion.ejecutar(nombre, argumentos, descripcion);
+    if (!aplicada) updateSyncBadge();
+    return { aplicada, resultado };
+}
+
+// Aviso al usuario tras una operación; sin conexión, indica que queda pendiente de sincronizar
+function recordOperation(description, aplicada = true) {
+    showToast(aplicada ? description : `${description} (pendiente de sincronizar)`);
 }
 
 function updateSyncBadge() {
     const badge = document.getElementById('syncQueueBadge');
-    if (appState.offlineQueue.length > 0) {
-        badge.textContent = `${appState.offlineQueue.length} pendientes`;
-        badge.classList.remove('hidden');
-    } else {
-        badge.classList.add('hidden');
-    }
+    const pendientes = sinConexion.pendientes().length;
+    badge.textContent = `${pendientes} pendientes`;
+    badge.classList.toggle('hidden', pendientes === 0);
 }
 
 function showToast(msg) {
@@ -459,9 +489,10 @@ async function exportarTrazabilidad() {
     });
     if (!respuesta) return;
     try {
-        const resultado = trazabilidad.generarInforme(dep.codigo, { incluirQR: respuesta.casilla, nombreUsuario: usuarioActual() });
+        const { aplicada, resultado } = operar('consultaTrazabilidad.generarInforme',
+            [dep.codigo, { incluirQR: respuesta.casilla, nombreUsuario: usuarioActual() }], `Informe de ${dep.codigo}`);
         descargarInforme(resultado);
-        recordOperation(`Informe de trazabilidad de ${dep.codigo} exportado${resultado.qr ? ' con código QR' : ''}`);
+        recordOperation(`Informe de trazabilidad de ${dep.codigo} exportado${resultado.qr ? ' con código QR' : ''}`, aplicada);
     } catch (error) {
         showToast(mensajeDeError(error));
     }
@@ -1016,10 +1047,10 @@ function renderAlertas() {
 		
 // Solo se borra la alerta del usuario que la elimina (la incidencia se queda)
 function eliminarAlerta(id) {
-    incidencias.eliminarAlerta(id, usuarioActual());
+    const { aplicada } = operar('gestionIncidencias.eliminarAlerta', [id, usuarioActual()], 'Eliminar alerta');
     renderAlertas();
     renderKpis();
-    recordOperation('Alerta eliminada');
+    recordOperation('Alerta eliminada', aplicada);
 }
 
 function mostrarPestanaAlertas(pestana) {
@@ -1130,24 +1161,25 @@ async function submitIncidencia(e) {
             const decision = await preguntarIncidenciaAbierta(incidenciasAbiertas);
             if (!decision) return;
             if (decision === 'actualizar') {
-                const { incidencia } = incidencias.actualizarIncidencia(incidenciasAbiertas[0].id, datos, usuarioActual());
+                const { incidencia } = operar('gestionIncidencias.actualizarIncidencia', [incidenciasAbiertas[0].id, datos, usuarioActual()], `Actualizar ${incidenciasAbiertas[0].id}`).resultado;
                 mensaje = `Incidencia ${incidencia.id} actualizada y alerta emitida`;
             } else {
-                const { incidencia, cerradas } = incidencias.registrarIncidencia(datos, null, usuarioActual(), { cerrarAbiertas: true });
+                const { incidencia, cerradas } = operar('gestionIncidencias.registrarIncidencia', [datos, null, usuarioActual(), { cerrarAbiertas: true }], `Incidencia ${datos.tipo} en ${datos.zona}`).resultado;
                 mensaje = `${cerradas.join(', ')} ${cerradas.length > 1 ? 'cerradas' : 'cerrada'}. Incidencia ${incidencia.id} registrada${incidencia.fechaHoraResolucion ? ' (resuelta)' : ''} y alerta emitida`;
             }
         } else {
-            const { incidencia } = incidencias.registrarIncidencia(datos, null, usuarioActual());
+            const { incidencia } = operar('gestionIncidencias.registrarIncidencia', [datos, null, usuarioActual()], `Incidencia ${datos.tipo} en ${datos.zona}`).resultado;
             mensaje = incidencia.fechaHoraResolucion
                 ? `Incidencia ${incidencia.id} registrada (resuelta) y alerta emitida`
                 : `Incidencia ${incidencia.id} registrada y alerta emitida`;
         }
+        if (sinConexion.estaSinConexion()) mensaje = 'Incidencia guardada localmente';
         renderIncidencias();
         renderAlertas();
         renderKpis();
         form.reset();
         actualizarRecursoIncidencia();
-        recordOperation(mensaje);
+        recordOperation(mensaje, !sinConexion.estaSinConexion());
     } catch (error) {
         if (error instanceof ErrorNegocio && error.detalles.campos) {
             marcarCamposInvalidos(error.detalles.campos.map(c => CAMPOS_FORMULARIO_INCIDENCIA[c]));
@@ -1158,10 +1190,10 @@ async function submitIncidencia(e) {
 
 function toggleIncidentResolved(id) {
     try {
-        const inc = incidencias.cerrarIncidencia(id, usuarioActual());
+        const { aplicada, resultado: inc } = operar('gestionIncidencias.cerrarIncidencia', [id, usuarioActual()], `Resolver ${id}`);
         renderIncidencias();
         renderKpis();
-        recordOperation(`Incidencia ${inc.id} resuelta`);
+        recordOperation(`Incidencia ${inc.id} resuelta`, aplicada);
     } catch (error) {
         showToast(mensajeDeError(error));
     }
@@ -1230,12 +1262,13 @@ function handleDesktopLogin(e) {
     const error = document.getElementById('loginError');
     let user;
     try {
-        user = usuarios.iniciarSesionOficina(document.getElementById('loginUser').value, document.getElementById('loginPass').value);
+        user = usuarios.comprobarAccesoOficina(document.getElementById('loginUser').value, document.getElementById('loginPass').value);
     } catch (fallo) {
         error.textContent = mensajeDeError(fallo);
         error.classList.remove('hidden');
         return;
     }
+    operar('usuarios.abrirSesion', [user.nombreUsuario], `Inicio de sesión de ${user.nombreCompleto}`);
     cargarPerfil(user);
     renderStaffUsers();
     renderAlertas();
@@ -1245,7 +1278,7 @@ function handleDesktopLogin(e) {
 }
 
 function logoutSession() {
-    if (appState.profile) usuarios.cerrarSesion(appState.profile.userName);
+    if (appState.profile) operar('usuarios.cerrarSesion', [appState.profile.userName], 'Cierre de sesión');
     renderStaffUsers();
     appState.profile = null;
     renderAlertas();
@@ -1262,15 +1295,27 @@ function logoutSession() {
 // ---------------------------------------------------------------------------
 
 function restablecerDatosDemo() {
-    restablecerDatosDemostracion(almacen);
+    restablecerDatosDemostracion();
 }
+
+// Conexión real del navegador: si se pierde la red, se trabaja sin conexión y al volver se sincroniza
+window.addEventListener('offline', () => desconectar('red'));
+window.addEventListener('online', () => {
+    if (sinConexion.estaSinConexion() && desconexionPorRed) reconectar();
+});
+sinConexion.alCambiar(motivo => {
+    if (motivo === 'cambiosDescartados') {
+        refrescarPantalla();
+        showToast('Esta acción todavía no se puede hacer sin conexión: no se ha guardado');
+    }
+});
 
 iniciarSincronizacion({
     alCambiarFuera() {
         renderTodo();
         showToast('Datos actualizados desde otra pestaña');
     }
-}, almacen);
+});
 
 // Los atributos onclick, onsubmit... del HTML llaman a estas funciones.
 // Cada llamada guarda los datos en localStorage si han cambiado.
@@ -1282,7 +1327,7 @@ exponerManejadores({
     restablecerDatosDemo, retomarExpedicion, saveProfileChanges, saveStaffUser, showToast,
     submitExpedicion, submitIncidencia, submitTrasvase, syncOleoestepaQR, toggleIncidentResolved,
     toggleNotifications, toggleOfflineMode, updateTrasvasePreview, verDeposito, verPestanaAlertas
-}, almacen);
+});
 
 // Un botón del HTML lee appState.selectedDepositIndex
 window.appState = appState;

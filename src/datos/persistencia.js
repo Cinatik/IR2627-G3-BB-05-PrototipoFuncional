@@ -132,6 +132,24 @@ export function crearAlmacenDatos({
   };
 }
 
+/** Almacenamiento en memoria con la interfaz de localStorage. */
+export function almacenamientoEnMemoria() {
+  const valores = new Map();
+  return {
+    getItem: (clave) => (valores.has(clave) ? valores.get(clave) : null),
+    setItem: (clave, valor) => valores.set(clave, String(valor)),
+    removeItem: (clave) => valores.delete(clave),
+  };
+}
+
+/**
+ * Almacén de datos que solo vive en memoria: no escribe en localStorage ni
+ * avisa a otras pestañas. Lo usa la vista local del modo sin conexión.
+ */
+export function crearAlmacenEnMemoria(datos) {
+  return crearAlmacenDatos({ almacen: almacenamientoEnMemoria(), ventana: null, semilla: () => datos });
+}
+
 let almacenDeLaPagina = null;
 
 /** Almacén de datos compartido por todos los módulos de la página. */

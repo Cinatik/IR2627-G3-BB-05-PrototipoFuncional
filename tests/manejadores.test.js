@@ -51,7 +51,7 @@ function accionesEnTexto(codigo, declaradas) {
 }
 
 function manejadoresExpuestos(codigo) {
-  const bloque = codigo.match(/exponerManejadores\(\{([\s\S]*?)\}, almacen\)/);
+  const bloque = codigo.match(/exponerManejadores\(\{([\s\S]*?)\}\)/);
   if (!bloque) throw new Error('No se encuentra la llamada a exponerManejadores');
   return new Set(bloque[1].split(',').map((n) => n.trim()).filter(Boolean));
 }

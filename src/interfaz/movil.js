@@ -7,11 +7,11 @@
  * estado de la pantalla.
  */
 import { COOPERATIVA } from '../config.js';
-import { obtenerAlmacen } from '../datos/persistencia.js';
 import { ETIQUETAS } from '../dominio/etiquetas.js';
 import { ErrorNegocio } from '../errores.js';
 import * as trazabilidad from '../servicios/consultaTrazabilidad.js';
 import * as incidencias from '../servicios/gestionIncidencias.js';
+import * as sinConexion from '../servicios/modoSinConexion.js';
 import * as produccion from '../servicios/registroProduccion.js';
 import * as usuarios from '../servicios/usuarios.js';
 import {
@@ -30,7 +30,9 @@ import {
     renderizarInforme,
 } from './componentes.js';
 
-const almacen = obtenerAlmacen();
+// RQNF-001: la tablet puede seguir trabajando sin conexión. Se inicia antes de
+// leer ningún dato: si se quedó sin conexión, se recupera su vista local.
+sinConexion.iniciarModoSinConexion({ dispositivo: 'planta' });
 
 // Estado de la pantalla (no se comparte con otras pestañas). Los datos
 // compartidos se añaden como propiedades de acceso con vincularDatosCompartidos.
@@ -39,8 +41,6 @@ const appState = vincularDatosCompartidos({
     previousScreen: 'panel-gerencia',
     activeRole: 'jefeMolino',
     pinBuffer: '',
-    isOffline: false,
-    offlineQueue: [],
     notificationsEnabled: true,
     selectedIncidentId: null,
     selectedDepositIndex: 0,
@@ -55,7 +55,7 @@ const appState = vincularDatosCompartidos({
     },
     selectedProcesoCodigo: null,
     faseEditando: null
-}, almacen);
+});
 
 
 // Pinta todos los listados con los datos actuales del almacén
@@ -76,56 +76,93 @@ window.addEventListener('DOMContentLoaded', () => {
     renderTodo();
     initSignatureCanvas();
     activarResaltadoCamposObligatorios(document);
+    pintarEstadoConexion();
+    if (!navigator.onLine) desconectar('red');
     navigateTo('login');
 });
 
+// Botón «Offline»: simula la caída del Wi-Fi de la planta (RQNF-001). Al
+// reconectar, las operaciones pendientes se aplican y el contador vuelve a cero.
 function toggleOfflineMode() {
-    appState.isOffline = !appState.isOffline;
-    const btn = document.getElementById('offlineToggleBtn');
-    const dot = document.getElementById('offlineDot');
-    const label = document.getElementById('offlineLabel');
-
-    if (appState.isOffline) {
-        btn.className = 'flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-950/90 border border-amber-500/50 text-amber-300 text-[11px] font-semibold cursor-pointer transition';
-        dot.className = 'w-2 h-2 rounded-full bg-amber-400';
-        label.textContent = 'Offline (Local)';
-        showToast('Modo Offline activo: guardado local en tablet');
+    if (!sinConexion.estaSinConexion()) {
+        desconectar('manual');
     } else {
-        btn.className = 'flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 text-[11px] font-semibold cursor-pointer transition';
-        dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
-        label.textContent = 'Online';
-        if (appState.offlineQueue.length > 0) {
-            const count = appState.offlineQueue.length;
-            appState.offlineQueue = [];
-            updateSyncBadge();
-            showToast(`Conexión recuperada: ${count} registro(s) sincronizados`);
-        } else {
-            showToast('Conexión Wi-Fi industrial restablecida');
-        }
+        reconectar();
     }
 }
 
-function recordOperation(description) {
-    if (appState.isOffline) {
-        appState.offlineQueue.push(description);
-        updateSyncBadge();
-        showToast(`Guardado localmente (Offline): ${description}`);
-    } else {
-        showToast(description);
+let desconexionPorRed = false;
+
+function desconectar(motivo) {
+    if (sinConexion.estaSinConexion()) return;
+    sinConexion.desconectar();
+    desconexionPorRed = motivo === 'red';
+    pintarEstadoConexion();
+    showToast(motivo === 'red' ? 'Sin conexión: los registros se guardan en la tablet' : 'Modo Offline activo: guardado local en tablet');
+}
+
+function reconectar() {
+    const { aplicadas, fallidas } = sinConexion.reconectar();
+    desconexionPorRed = false;
+    pintarEstadoConexion();
+    refrescarPantalla();
+    showToast(aplicadas.length
+        ? `Conexión recuperada: ${aplicadas.length} registro(s) sincronizados`
+        : 'Conexión Wi-Fi industrial restablecida');
+    if (fallidas.length) {
+        mostrarDialogo({
+            contenedor: document.getElementById('phoneFrame'),
+            titulo: `${fallidas.length} registro(s) no se han podido sincronizar`,
+            parrafos: [
+                ...fallidas.map(f => `${f.op.descripcion || f.op.operacion}: ${f.mensaje}`),
+                'Los datos han cambiado mientras la tablet estaba sin conexión. Revíselos y vuelva a registrarlos si hace falta.'
+            ],
+            botones: [{ valor: 'ok', texto: 'Entendido', principal: true }]
+        });
     }
+}
+
+// Botón y contador de pendientes según el estado de la conexión
+function pintarEstadoConexion() {
+    const sin = sinConexion.estaSinConexion();
+    document.getElementById('offlineToggleBtn').className = sin
+        ? 'flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-950/90 border border-amber-500/50 text-amber-300 text-[11px] font-semibold cursor-pointer transition'
+        : 'flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 text-[11px] font-semibold cursor-pointer transition';
+    document.getElementById('offlineDot').className = sin ? 'w-2 h-2 rounded-full bg-amber-400' : 'w-2 h-2 rounded-full bg-emerald-400';
+    document.getElementById('offlineLabel').textContent = sin ? 'Offline (Local)' : 'Online';
+    updateSyncBadge();
+}
+
+// Vuelve a pintar los listados y la pantalla abierta (tras sincronizar o deshacer cambios)
+function refrescarPantalla() {
+    renderTodo();
+    const pantalla = appState.currentScreen;
+    if (pantalla === 'proceso-detalle') renderProcesoDetalle();
+    if (pantalla === 'proceso-lotes') renderLotesProceso();
+    if (pantalla === 'trazabilidad') renderTrazabilidad();
+    if (pantalla === 'detalle-incidencia' && incidencias.obtenerIncidencia(appState.selectedIncidentId)) openIncidentDetail(appState.selectedIncidentId);
+}
+
+// Ejecuta una operación de servicio: con conexión se aplica; sin conexión queda pendiente en la tablet
+function operar(nombre, argumentos, descripcion) {
+    const { aplicada, resultado } = sinConexion.ejecutar(nombre, argumentos, descripcion);
+    if (!aplicada) updateSyncBadge();
+    return { aplicada, resultado };
+}
+
+// Aviso al usuario tras una operación; sin conexión, indica que queda pendiente de sincronizar
+function recordOperation(description, aplicada = true) {
+    showToast(aplicada ? description : `${description} (pendiente de sincronizar)`);
 }
 
 function updateSyncBadge() {
     const badge = document.getElementById('syncQueueBadge');
     if (!badge) return;
-    if (appState.offlineQueue.length > 0) {
-        badge.textContent = `${appState.offlineQueue.length} pend.`;
-        badge.classList.remove('hidden');
-    } else {
-        badge.classList.add('hidden');
-    }
+    const pendientes = sinConexion.pendientes().length;
+    badge.textContent = `${pendientes} pend.`;
+    badge.classList.toggle('hidden', pendientes === 0);
 }
-		
+
 		function updateBottomNav(screenId) {
     const sinBarra = ['splash', 'login', 'pin'];
     document.getElementById('bottomNav').classList.toggle('hidden', sinBarra.includes(screenId));
@@ -239,7 +276,7 @@ function handleLogin(e) {
 }
 
 function logoutSession() {
-    usuarios.cerrarSesion(appState.profile.userName);
+    operar('usuarios.cerrarSesion', [appState.profile.userName], 'Cierre de sesión');
     renderStaffUsers();
     appState.pinBuffer = '';
     updatePinDisplay();
@@ -261,7 +298,7 @@ function pressPin(key) {
         appState.pinBuffer += key;
         updatePinDisplay();
         if (appState.pinBuffer.length === 4) {
-            setTimeout(conGuardado(evaluatePin, almacen), 160);
+            setTimeout(conGuardado(evaluatePin), 160);
         }
     }
 }
@@ -269,7 +306,7 @@ function pressPin(key) {
 function quickPin(code) {
     appState.pinBuffer = code;
     updatePinDisplay();
-    setTimeout(conGuardado(evaluatePin, almacen), 150);
+    setTimeout(conGuardado(evaluatePin), 150);
 }
 
 function updatePinDisplay() {
@@ -285,7 +322,7 @@ function evaluatePin() {
     // RQNF-013: identificación con PIN; el usuario pasa a estar activo (y el anterior deja de estarlo)
     let usuario;
     try {
-        usuario = usuarios.identificarPorPin(code, appState.profile.userName);
+        usuario = usuarios.comprobarPin(code);
     } catch (error) {
         if (error instanceof ErrorNegocio && error.codigo === 'PIN_INCORRECTO') {
             showPinError();
@@ -293,6 +330,7 @@ function evaluatePin() {
         }
         throw error;
     }
+    operar('usuarios.abrirSesion', [usuario.nombreUsuario, appState.profile.userName], `Identificación de ${usuario.nombreCompleto}`);
     setActiveRole(usuario.rol, usuario.nombreCompleto, usuario.nombreUsuario, usuario.email, usuario.numeroTelefono, usuario.pin);
     renderStaffUsers();
     renderAlertas();
@@ -1215,9 +1253,9 @@ function refrescarProceso() {
 
 function iniciarFase(codigo, id) {
     try {
-        const fase = produccion.iniciarFase(codigo, id, usuarioActual());
+        const { aplicada, resultado: fase } = operar('registroProduccion.iniciarFase', [codigo, id, usuarioActual()], `${codigo}: empezar fase`);
         refrescarProceso();
-        recordOperation(`${codigo}: empieza ${nombreFase(fase)}`);
+        recordOperation(`${codigo}: empieza ${nombreFase(fase)}`, aplicada);
     } catch (error) {
         showToast(mensajeDeError(error));
     }
@@ -1225,9 +1263,9 @@ function iniciarFase(codigo, id) {
 
 function finalizarFase(codigo, id) {
     try {
-        const fase = produccion.finalizarFase(codigo, id, usuarioActual());
+        const { aplicada, resultado: fase } = operar('registroProduccion.finalizarFase', [codigo, id, usuarioActual()], `${codigo}: terminar fase`);
         refrescarProceso();
-        recordOperation(`${codigo}: termina ${nombreFase(fase)}`);
+        recordOperation(`${codigo}: termina ${nombreFase(fase)}`, aplicada);
     } catch (error) {
         showToast(mensajeDeError(error));
     }
@@ -1235,9 +1273,9 @@ function finalizarFase(codigo, id) {
 
 function omitirRamaAlperujo(codigo) {
     try {
-        produccion.omitirRamaAlperujo(codigo, usuarioActual());
+        const { aplicada } = operar('registroProduccion.omitirRamaAlperujo', [codigo, usuarioActual()], `${codigo}: sin repaso de alperujo`);
         refrescarProceso();
-        recordOperation(`${codigo}: sin repaso de alperujo`);
+        recordOperation(`${codigo}: sin repaso de alperujo`, aplicada);
     } catch (error) {
         showToast(mensajeDeError(error));
     }
@@ -1295,14 +1333,20 @@ function clasesCajaTemperatura(alta) {
 // OPSIS-003: guarda los parámetros; si la temperatura supera 27 ºC el servicio registra la incidencia automática
 function guardarParametros(codigo, faseId) {
     try {
-        const { guardados, incidencia } = produccion.guardarParametros(leerParametrosFormulario(faseId), codigo, usuarioActual(), faseId);
+        const { aplicada, resultado } = operar('registroProduccion.guardarParametros',
+            [leerParametrosFormulario(faseId), codigo, usuarioActual(), faseId], `Parámetros de ${codigo}`);
+        const { guardados, incidencia } = resultado;
         appState.faseEditando = null;
         refrescarProceso();
         if (incidencia) {
             renderIncidencias();
             renderAlertas();
             const temp = guardados.find(p => p.tipo === 'Temperatura');
-            recordOperation(`Temperatura ${temp.temperaturaMasa} ºC supera ${LIMITE_TEMPERATURA_MASA} ºC: incidencia ${incidencia.id} registrada`);
+            recordOperation(aplicada
+                ? `Temperatura ${temp.temperaturaMasa} ºC supera ${LIMITE_TEMPERATURA_MASA} ºC: incidencia ${incidencia.id} registrada`
+                : `Registro guardado localmente. Temperatura ${temp.temperaturaMasa} ºC supera ${LIMITE_TEMPERATURA_MASA} ºC: incidencia anotada en la tablet`, aplicada);
+        } else if (!aplicada) {
+            recordOperation('Registro guardado localmente', false);
         } else {
             recordOperation(guardados.length ? 'Parámetros guardados' : 'Sin cambios en los parámetros');
         }
@@ -1398,14 +1442,14 @@ function anadirLoteAceite() {
     const litros = parseInt(document.getElementById('loteAceiteLitros').value, 10);
     const dep = appState.depositos[parseInt(document.getElementById('loteAceiteDeposito').value, 10)];
     try {
-        const lote = produccion.registrarLoteAceite(p.codigo, litros, dep.codigo, usuarioActual());
+        const { aplicada, resultado: lote } = operar('registroProduccion.registrarLoteAceite', [p.codigo, litros, dep.codigo, usuarioActual()], `${p.codigo}: aceite a ${dep.codigo}`);
         renderDepositos();
         if (procesoListoParaCerrar(p)) {
             volverAProceso();
         } else {
             renderLotesProceso();
         }
-        recordOperation(`Aceite guardado en ${dep.codigo} (lote ${lote.codigo})`);
+        recordOperation(`Aceite guardado en ${dep.codigo} (lote ${lote.codigo})`, aplicada);
     } catch (error) {
         showToast(mensajeDeError(error));
     }
@@ -1416,13 +1460,13 @@ function anadirLoteAlperujo() {
     const kg = parseInt(document.getElementById('loteAlperujoKg').value, 10);
     const dep = appState.depositosAlperujo[parseInt(document.getElementById('loteAlperujoDeposito').value, 10)];
     try {
-        const lote = produccion.registrarLoteAlperujo(p.codigo, kg, dep.codigo, usuarioActual());
+        const { aplicada, resultado: lote } = operar('registroProduccion.registrarLoteAlperujo', [p.codigo, kg, dep.codigo, usuarioActual()], `${p.codigo}: alperujo a ${dep.nombre}`);
         if (procesoListoParaCerrar(p)) {
             volverAProceso();
         } else {
             renderLotesProceso();
         }
-        recordOperation(`Alperujo guardado en ${dep.nombre} (lote ${lote.codigo})`);
+        recordOperation(`Alperujo guardado en ${dep.nombre} (lote ${lote.codigo})`, aplicada);
     } catch (error) {
         showToast(mensajeDeError(error));
     }
@@ -1430,9 +1474,9 @@ function anadirLoteAlperujo() {
 
 function finalizarProceso(codigo) {
     try {
-        produccion.finalizarProceso(codigo, usuarioActual());
+        const { aplicada } = operar('registroProduccion.finalizarProceso', [codigo, usuarioActual()], `${codigo}: finalizar proceso`);
         refrescarProceso();
-        recordOperation(`${codigo} finalizado`);
+        recordOperation(`${codigo} finalizado`, aplicada);
     } catch (error) {
         showToast(mensajeDeError(error));
     }
@@ -1568,9 +1612,10 @@ async function exportarTrazabilidad() {
     });
     if (!respuesta) return;
     try {
-        const resultado = trazabilidad.generarInforme(dep.codigo, { incluirQR: respuesta.casilla, nombreUsuario: usuarioActual() });
+        const { aplicada, resultado } = operar('consultaTrazabilidad.generarInforme',
+            [dep.codigo, { incluirQR: respuesta.casilla, nombreUsuario: usuarioActual() }], `Informe de ${dep.codigo}`);
         descargarInforme(resultado);
-        recordOperation(`Informe de trazabilidad de ${dep.codigo} exportado${resultado.qr ? ' con código QR' : ''}`);
+        recordOperation(`Informe de trazabilidad de ${dep.codigo} exportado${resultado.qr ? ' con código QR' : ''}`, aplicada);
     } catch (error) {
         showToast(mensajeDeError(error));
     }
@@ -1995,23 +2040,25 @@ async function submitIncidencia(e) {
             const decision = await preguntarIncidenciaAbierta(incidenciasAbiertas);
             if (!decision) return;
             if (decision === 'actualizar') {
-                const { incidencia } = incidencias.actualizarIncidencia(incidenciasAbiertas[0].id, datos, usuarioActual());
+                const { incidencia } = operar('gestionIncidencias.actualizarIncidencia', [incidenciasAbiertas[0].id, datos, usuarioActual()], `Actualizar ${incidenciasAbiertas[0].id}`).resultado;
                 mensaje = `Incidencia ${incidencia.id} actualizada y alerta emitida`;
             } else {
-                const { incidencia, cerradas } = incidencias.registrarIncidencia(datos, null, usuarioActual(), { cerrarAbiertas: true });
+                const { incidencia, cerradas } = operar('gestionIncidencias.registrarIncidencia', [datos, null, usuarioActual(), { cerrarAbiertas: true }], `Incidencia ${datos.tipo} en ${datos.zona}`).resultado;
                 mensaje = `${cerradas.join(', ')} ${cerradas.length > 1 ? 'cerradas' : 'cerrada'}. Incidencia ${incidencia.id} registrada${incidencia.fechaHoraResolucion ? ' (resuelta)' : ''} y alerta emitida`;
             }
         } else {
-            const { incidencia } = incidencias.registrarIncidencia(datos, null, usuarioActual());
+            const { incidencia } = operar('gestionIncidencias.registrarIncidencia', [datos, null, usuarioActual()], `Incidencia ${datos.tipo} en ${datos.zona}`).resultado;
             mensaje = incidencia.fechaHoraResolucion
                 ? `Incidencia ${incidencia.id} registrada (resuelta) y alerta emitida`
                 : `Incidencia ${incidencia.id} registrada y alerta emitida`;
         }
+        // CU-002 excepción 6: sin conexión la incidencia queda en la tablet hasta reconectar
+        if (sinConexion.estaSinConexion()) mensaje = 'Incidencia guardada localmente';
         renderIncidencias();
         renderAlertas();
         form.reset();
         actualizarRecursoIncidencia();
-        recordOperation(mensaje);
+        recordOperation(mensaje, !sinConexion.estaSinConexion());
         navigateTo('listado-incidencias');
     } catch (error) {
         if (error instanceof ErrorNegocio && error.detalles.campos) {
@@ -2089,10 +2136,10 @@ function openIncidentDetail(id) {
 
 function toggleIncidentResolved() {
     try {
-        const inc = incidencias.cerrarIncidencia(appState.selectedIncidentId, usuarioActual());
+        const { aplicada, resultado: inc } = operar('gestionIncidencias.cerrarIncidencia', [appState.selectedIncidentId, usuarioActual()], `Resolver ${appState.selectedIncidentId}`);
         renderIncidencias();
         openIncidentDetail(inc.id);
-        recordOperation(`Incidencia ${inc.id} resuelta`);
+        recordOperation(`Incidencia ${inc.id} resuelta`, aplicada);
     } catch (error) {
         showToast(mensajeDeError(error));
     }
@@ -2251,8 +2298,20 @@ renderStaffUsers();
 // ---------------------------------------------------------------------------
 
 function restablecerDatosDemo() {
-    restablecerDatosDemostracion(almacen);
+    restablecerDatosDemostracion();
 }
+
+// Conexión real del navegador: si se pierde la red, la tablet trabaja sin conexión y al volver sincroniza
+window.addEventListener('offline', () => desconectar('red'));
+window.addEventListener('online', () => {
+    if (sinConexion.estaSinConexion() && desconexionPorRed) reconectar();
+});
+sinConexion.alCambiar(motivo => {
+    if (motivo === 'cambiosDescartados') {
+        refrescarPantalla();
+        showToast('Esta acción todavía no se puede hacer sin conexión: no se ha guardado');
+    }
+});
 
 iniciarSincronizacion({
     alCambiarFuera() {
@@ -2260,7 +2319,7 @@ iniciarSincronizacion({
         updateSyncBadge();
         showToast('Datos actualizados desde otra pestaña');
     }
-}, almacen);
+});
 
 // Los atributos onclick, onsubmit... del HTML llaman a estas funciones.
 // Cada llamada guarda los datos en localStorage si han cambiado.
@@ -2278,7 +2337,7 @@ exponerManejadores({
     submitExpedicionStep, submitIncidencia, submitRecepcion, submitTrasvase, submitVaciado,
     syncOleoestepaQR, toggleDrawer, toggleIncidentResolved, toggleNotifications, toggleNuevoAgricultor,
     toggleOfflineMode, toggleTipoProduccion, volverAProceso
-}, almacen);
+});
 
 // Dos botones del HTML leen appState.selectedDepositIndex
 window.appState = appState;

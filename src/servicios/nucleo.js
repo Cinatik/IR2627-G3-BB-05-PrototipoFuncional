@@ -36,3 +36,23 @@ export function formatoFecha(fecha) {
   const [anyo, mes, d] = dia.split('-');
   return `${d}/${mes}/${anyo}${hora ? ` ${hora}` : ''}`;
 }
+
+/** Instante actual según el reloj del sistema. */
+export function instante() {
+  return reloj();
+}
+
+/**
+ * Ejecuta una función con el reloj parado en una fecha: lo usa el modo sin
+ * conexión para que una operación aplicada al reconectar conserve la hora en
+ * que se hizo.
+ */
+export function conReloj(fecha, funcion) {
+  const anterior = reloj;
+  reloj = () => new Date(fecha.getTime());
+  try {
+    return funcion();
+  } finally {
+    reloj = anterior;
+  }
+}

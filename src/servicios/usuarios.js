@@ -62,24 +62,15 @@ export function exigirPermiso(nombreUsuario, accion) {
   return usuario;
 }
 
-/**
- * Identificación rápida en la tablet con el PIN de 4 dígitos (RQNF-013). El
- * usuario pasa a estar activo y, si en la tablet había otro, deja de estarlo.
- */
-export function identificarPorPin(pin, nombreUsuarioAnterior = null) {
+/** Usuario de un PIN de 4 dígitos (RQNF-013), sin cambiar nada. Si no existe, error. */
+export function comprobarPin(pin) {
   const usuario = datos().staffUsers.find((u) => u.pin === String(pin));
   if (!usuario) throw new ErrorNegocio('PIN_INCORRECTO', 'PIN incorrecto. Inténtelo de nuevo');
-  if (nombreUsuarioAnterior && nombreUsuarioAnterior !== usuario.nombreUsuario) {
-    const anterior = obtenerUsuario(nombreUsuarioAnterior);
-    if (anterior) anterior.activo = false;
-  }
-  usuario.activo = true;
-  confirmarCambios();
   return usuario;
 }
 
-/** Acceso de oficina con usuario o correo y contraseña: solo para el gerente. */
-export function iniciarSesionOficina(usuarioOCorreo, contrasenya) {
+/** Usuario de oficina (solo el gerente) por usuario o correo y contraseña, sin cambiar nada. */
+export function comprobarAccesoOficina(usuarioOCorreo, contrasenya) {
   const texto = String(usuarioOCorreo ?? '').trim().toLowerCase();
   const usuario = datos().staffUsers.find(
     (u) => u.email.toLowerCase() === texto || u.nombreUsuario.toLowerCase() === texto,
@@ -93,9 +84,33 @@ export function iniciarSesionOficina(usuarioOCorreo, contrasenya) {
       'El acceso de oficina es solo para el gerente. El resto del personal entra en la tablet con su PIN.',
     );
   }
+  return usuario;
+}
+
+/**
+ * Abre la sesión de un usuario ya identificado: pasa a estar activo (recibe
+ * las alertas, REGN-011) y, si en el mismo dispositivo había otro, este deja
+ * de estarlo.
+ */
+export function abrirSesion(nombreUsuario, nombreUsuarioAnterior = null) {
+  const usuario = exigirUsuario(nombreUsuario);
+  if (nombreUsuarioAnterior && nombreUsuarioAnterior !== usuario.nombreUsuario) {
+    const anterior = obtenerUsuario(nombreUsuarioAnterior);
+    if (anterior) anterior.activo = false;
+  }
   usuario.activo = true;
   confirmarCambios();
   return usuario;
+}
+
+/** Identificación en la tablet con el PIN: comprueba el PIN y abre la sesión. */
+export function identificarPorPin(pin, nombreUsuarioAnterior = null) {
+  return abrirSesion(comprobarPin(pin).nombreUsuario, nombreUsuarioAnterior);
+}
+
+/** Acceso de oficina: comprueba usuario y contraseña (solo gerente) y abre la sesión. */
+export function iniciarSesionOficina(usuarioOCorreo, contrasenya) {
+  return abrirSesion(comprobarAccesoOficina(usuarioOCorreo, contrasenya).nombreUsuario);
 }
 
 /** Cierra la sesión: el usuario deja de estar activo. */
