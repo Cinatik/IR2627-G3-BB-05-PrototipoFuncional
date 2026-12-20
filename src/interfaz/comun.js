@@ -99,3 +99,17 @@ export function iniciarSincronizacion({ alCambiarFuera }) {
     if (motivo === 'otraPestanya' && !sinConexion.estaSinConexion()) alCambiarFuera(datos);
   });
 }
+
+/**
+ * Registra el service worker de la PWA (RQNF-011): permite instalar la
+ * aplicación y abrirla sin conexión. Solo en la versión construida: en
+ * desarrollo no hay service worker.
+ */
+export function registrarServiceWorker() {
+  if (!import.meta.env.PROD || !('serviceWorker' in navigator)) return;
+  window.addEventListener('load', () => {
+    navigator.serviceWorker
+      .register(`${import.meta.env.BASE_URL}sw.js`, { scope: import.meta.env.BASE_URL })
+      .catch((error) => console.warn('No se ha podido registrar el service worker:', error));
+  });
+}

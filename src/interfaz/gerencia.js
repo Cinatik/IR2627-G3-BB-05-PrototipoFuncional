@@ -14,6 +14,7 @@ import * as usuarios from '../servicios/usuarios.js';
 import {
     exponerManejadores,
     iniciarSincronizacion,
+    registrarServiceWorker,
     restablecerDatosDemostracion,
     vincularDatosCompartidos,
 } from './comun.js';
@@ -29,6 +30,9 @@ import {
 // RQNF-001: el equipo de oficina también puede trabajar sin conexión. Se inicia
 // antes de leer ningún dato: si se quedó sin conexión, se recupera su vista local.
 sinConexion.iniciarModoSinConexion({ dispositivo: 'oficina' });
+
+// RQNF-011: aplicación web progresiva, instalable y disponible sin red
+registrarServiceWorker();
 
 const viewHeaders = {
     'resumen': { title: 'Panel General de Gerencia', sub: `Campaña 2026/2027 · ${COOPERATIVA.municipio} (${COOPERATIVA.provincia})` },

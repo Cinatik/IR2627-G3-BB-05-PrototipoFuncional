@@ -18,6 +18,7 @@ import {
     conGuardado,
     exponerManejadores,
     iniciarSincronizacion,
+    registrarServiceWorker,
     restablecerDatosDemostracion,
     vincularDatosCompartidos,
 } from './comun.js';
@@ -33,6 +34,9 @@ import {
 // RQNF-001: la tablet puede seguir trabajando sin conexión. Se inicia antes de
 // leer ningún dato: si se quedó sin conexión, se recupera su vista local.
 sinConexion.iniciarModoSinConexion({ dispositivo: 'planta' });
+
+// RQNF-011: aplicación web progresiva, instalable y disponible sin red
+registrarServiceWorker();
 
 // Estado de la pantalla (no se comparte con otras pestañas). Los datos
 // compartidos se añaden como propiedades de acceso con vincularDatosCompartidos.

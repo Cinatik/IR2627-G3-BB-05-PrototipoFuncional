@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import { COOPERATIVA } from './src/config.js';
+import { pwa } from './vite/pwa.js';
 
 const raiz = (ruta) => fileURLToPath(new URL(ruta, import.meta.url));
 
@@ -43,7 +44,7 @@ function datosCooperativa() {
 export default defineConfig({
   // GitHub Pages sirve el proyecto bajo /<nombre del repositorio>/.
   base: '/IR2627-G3-BB-05-PrototipoFuncional/',
-  plugins: [datosCooperativa()],
+  plugins: [datosCooperativa(), pwa()],
   build: {
     rolldownOptions: {
       input: {
